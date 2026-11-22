@@ -120,7 +120,6 @@ fun RouteMap(
     route: Journey?,
     onPick: (GeoPoint) -> Unit,
     modifier: Modifier = Modifier,
-    position: GeoPoint? = null,
     picking: String? = null,
 ) {
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
@@ -133,7 +132,6 @@ fun RouteMap(
     val pick by rememberUpdatedState(onPick)
     val dark = isSystemInDarkTheme()
     LaunchedEffect(route, origin, destination, viewSize) { camera = Camera.fit(points, viewSize) }
-    LaunchedEffect(position) { if (position != null) camera = Camera(position, 1100.0) }
     val key =
         LayerKey.forView(
             camera.centre,
@@ -236,11 +234,6 @@ fun RouteMap(
             }
             drawPin(camera.offset(origin.point, size), HangzhouGreen, "起", 13f)
             drawPin(camera.offset(destination.point, size), HainingPurple, "终", 13f)
-            position?.let {
-                drawCircle(Color.White, 8.dp.toPx(), camera.offset(it, size))
-                drawCircle(Color(0xff1a73e8), 5.5.dp.toPx(), camera.offset(it, size))
-            }
-
             val metres = scaleLengths.lastOrNull { it < camera.widthMetres / 3 } ?: 5
             val scale = size.width * metres.toFloat() / camera.widthMetres.toFloat()
             val x = 13.dp.toPx()

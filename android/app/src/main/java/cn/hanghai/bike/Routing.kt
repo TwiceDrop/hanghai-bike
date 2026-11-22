@@ -98,6 +98,12 @@ data class RidePath(val points: List<GeoPoint>, val metres: Double)
 class RoadNetwork private constructor(private val graph: IndexedGraph) {
     private data class QueueItem(val node: Int, val score: Double, val cost: Double)
 
+    // Nodes are spatially sorted. Allocate search state only for the pages reached in this ride.
+    private class SearchPage {
+        val costs = DoubleArray(1024) { Double.POSITIVE_INFINITY }
+        val previous = IntArray(1024) { -1 }
+    }
+
     private fun point(id: Int) = graph.point(id)
 
     private fun distance(a: Int, b: Int) = point(a).distanceTo(point(b))
@@ -107,12 +113,15 @@ class RoadNetwork private constructor(private val graph: IndexedGraph) {
         val finishes = graph.nearest(destination, 260.0, 5).associate { it.node to it.gap }
         if (starts.isEmpty() || finishes.isEmpty()) return null
 
-        val costs = DoubleArray(graph.nodeCount) { Double.POSITIVE_INFINITY }
-        val previous = IntArray(graph.nodeCount) { -1 }
+        val pages = arrayOfNulls<SearchPage>((graph.nodeCount + 1023) ushr 10)
+        fun page(node: Int): SearchPage {
+            val index = node ushr 10
+            return pages[index] ?: SearchPage().also { pages[index] = it }
+        }
         val queue = PriorityQueue(compareBy(QueueItem::score))
         for (start in starts) {
             val cost = start.gap * 3.0
-            costs[start.node] = cost
+            page(start.node).costs[start.node and 1023] = cost
             queue.add(QueueItem(start.node, cost + point(start.node).distanceTo(destination), cost))
         }
 
@@ -123,7 +132,7 @@ class RoadNetwork private constructor(private val graph: IndexedGraph) {
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
             val item = queue.remove()
             if (item.score >= best) break
-            if (item.cost != costs[item.node]) continue
+            if (item.cost != page(item.node).costs[item.node and 1023]) continue
             val finishGap = finishes[item.node]
             if (finishGap != null && item.cost + finishGap * 3.0 < best) {
                 best = item.cost + finishGap * 3.0
@@ -133,9 +142,11 @@ class RoadNetwork private constructor(private val graph: IndexedGraph) {
                 val packed = graph.edge(edge)
                 val candidate = packed ushr 3
                 val cost = item.cost + distance(item.node, candidate) * weights[packed and 7]
-                if (cost < costs[candidate]) {
-                    costs[candidate] = cost
-                    previous[candidate] = item.node
+                val bucket = page(candidate)
+                val slot = candidate and 1023
+                if (cost < bucket.costs[slot]) {
+                    bucket.costs[slot] = cost
+                    bucket.previous[slot] = item.node
                     queue.add(
                         QueueItem(candidate, cost + point(candidate).distanceTo(destination), cost)
                     )
@@ -148,7 +159,7 @@ class RoadNetwork private constructor(private val graph: IndexedGraph) {
         var length = 0.0
         while (node != -1) {
             points.add(point(node))
-            val parent = previous[node]
+            val parent = page(node).previous[node and 1023]
             if (parent != -1) length += distance(node, parent)
             node = parent
         }

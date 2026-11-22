@@ -1,1 +1,1 @@
-4375e85b922bcf30ac23ed59736fe1e7ed883847f27f32a42428dc0df26160c0  hanghai-bike-0.2.0-debug.apk
+312a4df006ccf624a8b8c5a66e0ac319d0de7d0181f1d0bf111ef11e9433d19a  hanghai-bike-0.3.0-debug.apk

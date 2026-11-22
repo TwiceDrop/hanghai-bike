@@ -45,6 +45,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -124,24 +125,23 @@ private val Dark =
         outlineVariant = Color(0xFF3E4E43),
     )
 
-private data class BikeData(val catalog: Catalog, val map: CityMap, val planner: JourneyPlanner) {
+private class BikeData(private val context: android.content.Context) {
+    val catalog = Catalog.load(context.assets)
+    val map = CityMap.open(context)
+    val planner by lazy {
+        JourneyPlanner(
+            catalog,
+            Planner(catalog, RoadNetwork.load(context)),
+            WalkNetwork.load(context),
+        )
+    }
+
     companion object {
         private var loaded: BikeData? = null
 
         @Synchronized
-        fun load(context: android.content.Context): BikeData {
-            loaded?.let {
-                return it
-            }
-            val catalog = Catalog.load(context.assets)
-            val bikes = Planner(catalog, RoadNetwork.load(context))
-            return BikeData(
-                    catalog,
-                    CityMap.open(context),
-                    JourneyPlanner(catalog, bikes, WalkNetwork.load(context)),
-                )
-                .also { loaded = it }
-        }
+        fun load(context: android.content.Context): BikeData =
+            loaded ?: BikeData(context.applicationContext).also { loaded = it }
     }
 }
 
@@ -260,7 +260,8 @@ private fun BikeHome(data: BikeData) {
         rememberSaveable(stateSaver = PlaceSaver) {
             mutableStateOf(Place(GeoPoint(120.3880, 30.4428), "海宁高铁西站附近"))
         }
-    var requested by rememberSaveable { mutableStateOf(true) }
+    var requested by rememberSaveable { mutableStateOf(false) }
+    var openAfterPlanning by remember { mutableStateOf(false) }
     var plan by remember { mutableStateOf<Journey?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var working by remember { mutableStateOf(false) }
@@ -269,9 +270,17 @@ private fun BikeHome(data: BikeData) {
     var showingSources by remember { mutableStateOf(false) }
     var tapped by remember { mutableStateOf<GeoPoint?>(null) }
     var peek by remember { mutableStateOf<Place?>(null) }
-    var navigating by rememberSaveable { mutableStateOf(false) }
-    var position by remember { mutableStateOf<GeoPoint?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var mapExpanded by rememberSaveable { mutableStateOf(false) }
+    var launchError by remember { mutableStateOf<String?>(null) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val scroll = rememberScrollState()
+
+    fun openRide(leg: JourneyLeg) {
+        mapExpanded = false
+        picking = null
+        launchError = openAmapRide(context, leg)
+    }
 
     fun update(endpoint: Endpoint, place: Place) {
         if (endpoint == Endpoint.Origin) origin = place else destination = place
@@ -282,8 +291,8 @@ private fun BikeHome(data: BikeData) {
         choosing = null
         picking = null
         peek = null
-        navigating = false
-        position = null
+        openAfterPlanning = false
+        launchError = null
     }
     LaunchedEffect(tapped) {
         val point = tapped ?: return@LaunchedEffect
@@ -304,12 +313,22 @@ private fun BikeHome(data: BikeData) {
         plan = null
         error = null
         try {
-            plan =
+            val result =
                 kotlinx.coroutines.runInterruptible(Dispatchers.Default) {
                     data.planner.plan(origin, destination)
                 }
-        } catch (e: IllegalStateException) {
-            error = e.message
+            plan = result
+            if (openAfterPlanning) {
+                openAfterPlanning = false
+                if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+                    result.legs.firstOrNull { it.mode == TravelMode.Ride }?.let(::openRide)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = if (e is IllegalStateException) e.message else "离线路线读取失败，请重试"
+            openAfterPlanning = false
+            requested = false
         }
         working = false
     }
@@ -318,62 +337,71 @@ private fun BikeHome(data: BikeData) {
         contentAlignment = Alignment.TopCenter,
     ) {
         val mapHeight =
-            if (navigating || picking != null) (maxHeight * .50f)
-            else if (maxHeight < 690.dp) 238.dp else 300.dp
+            if (picking != null) (maxHeight * .50f) else if (maxHeight < 690.dp) 238.dp else 300.dp
         Column(Modifier.widthIn(max = 650.dp).fillMaxSize().padding(horizontal = 15.dp)) {
             HomeHeader { showingSources = true }
             Column(
                 Modifier.weight(1f).verticalScroll(scroll).padding(bottom = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                RouteMap(
-                    data.map,
-                    data.catalog.stations,
-                    origin,
-                    destination,
-                    plan,
-                    { if (!navigating) tapped = it },
-                    Modifier.fillMaxWidth().height(mapHeight),
-                    position,
-                    picking?.label,
-                )
-                if (navigating && plan != null) {
-                    NavigationPanel(plan!!, { position = it }) {
-                        navigating = false
-                        position = null
-                    }
-                } else {
-                    if (picking != null) TextButton(onClick = { picking = null }) { Text("取消地图选点") }
-                    TripPicker(
+                if (picking != null || mapExpanded) {
+                    RouteMap(
+                        data.map,
+                        data.catalog.stations,
                         origin,
                         destination,
-                        working,
-                        onSelect = {
-                            picking = null
-                            choosing = it
-                        },
-                        onSwap = {
-                            val old = origin
-                            origin = destination
-                            destination = old
-                            plan = null
-                            requested = true
-                        },
-                        onPlan = { requested = true },
+                        plan,
+                        { tapped = it },
+                        Modifier.fillMaxWidth().height(mapHeight),
+                        picking?.label,
                     )
-                    plan?.let { result -> RouteCard(result) { navigating = true } }
-                    error?.let {
-                        Text(
-                            it,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(12.dp),
-                        )
-                    }
                 }
+                if (picking != null) TextButton(onClick = { picking = null }) { Text("取消地图选点") }
+                TripPicker(
+                    origin,
+                    destination,
+                    working,
+                    onSelect = {
+                        picking = null
+                        openAfterPlanning = false
+                        choosing = it
+                    },
+                    onSwap = {
+                        val old = origin
+                        origin = destination
+                        destination = old
+                        plan = null
+                        openAfterPlanning = false
+                        launchError = null
+                    },
+                    onPlan = {
+                        val current = plan
+                        if (current == null) {
+                            openAfterPlanning = true
+                            requested = true
+                        } else {
+                            current.legs.firstOrNull { it.mode == TravelMode.Ride }?.let(::openRide)
+                        }
+                    },
+                    hasRide = plan?.legs?.any { it.mode == TravelMode.Ride },
+                )
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (picking == null)
+                    TextButton(onClick = { mapExpanded = !mapExpanded }) {
+                        Text(if (mapExpanded) "收起离线地图" else "查看离线地图")
+                    }
+                plan?.let { result -> RouteCard(result, ::openRide) }
             }
         }
     }
-    LaunchedEffect(navigating) { if (navigating) scroll.scrollTo(0) }
+    launchError?.let { message ->
+        AlertDialog(
+            onDismissRequest = { launchError = null },
+            title = { Text("未能打开高德地图") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { launchError = null }) { Text("返回路线") } },
+        )
+    }
     choosing?.let { which ->
         PlacePicker(
             data.map,
@@ -451,6 +479,7 @@ private fun TripPicker(
     onSelect: (Endpoint) -> Unit,
     onSwap: () -> Unit,
     onPlan: () -> Unit,
+    hasRide: Boolean?,
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(shape = RoundedCornerShape(28.dp), color = colors.surface) {
@@ -483,7 +512,7 @@ private fun TripPicker(
             Spacer(Modifier.height(10.dp))
             Button(
                 onClick = onPlan,
-                enabled = !working,
+                enabled = !working && hasRide != false,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
                 shape = RoundedCornerShape(17.dp),
             ) {
@@ -491,7 +520,15 @@ private fun TripPicker(
                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(8.dp))
                 }
-                Text(if (working) "正在计算路线" else "规划路线", fontWeight = FontWeight.SemiBold)
+                Text(
+                    when {
+                        working -> "正在规划路线"
+                        hasRide == false -> "全程步行"
+                        hasRide == true -> "打开首段高德骑行"
+                        else -> "规划并打开高德"
+                    },
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
     }
@@ -548,7 +585,7 @@ private fun EndpointRow(endpoint: Endpoint, station: Place, first: Boolean, clic
 }
 
 @Composable
-private fun RouteCard(plan: Journey, start: () -> Unit) {
+private fun RouteCard(plan: Journey, openRide: (JourneyLeg) -> Unit) {
     Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface) {
         Column(
             Modifier.fillMaxWidth().padding(16.dp),
@@ -569,8 +606,10 @@ private fun RouteCard(plan: Journey, start: () -> Unit) {
                     "${leg.from.name} → ${leg.to.name} · ${formatDistance(leg.path.metres)}",
                     style = MaterialTheme.typography.bodySmall,
                 )
+                if (leg.mode == TravelMode.Ride) {
+                    OutlinedButton(onClick = { openRide(leg) }) { Text("打开高德骑行") }
+                }
             }
-            Button(onClick = start, modifier = Modifier.fillMaxWidth()) { Text("开始导航") }
         }
     }
 }

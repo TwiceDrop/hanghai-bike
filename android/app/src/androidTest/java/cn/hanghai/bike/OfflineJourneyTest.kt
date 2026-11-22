@@ -1,7 +1,16 @@
 package cn.hanghai.bike
 
+import android.app.Activity
+import android.app.Instrumentation.ActivityMonitor
+import android.app.Instrumentation.ActivityResult
+import android.content.Intent
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -39,7 +48,7 @@ class OfflineJourneyTest {
     }
 
     @Test
-    fun planDoorToDoorAndGuideAlongTheRoute() {
+    fun crossCityHandoffUsesEachRidesOwnStations() {
         val catalog = Catalog.load(context.assets)
         val planner =
             JourneyPlanner(
@@ -58,20 +67,89 @@ class OfflineJourneyTest {
         assertTrue(route.legs.any { it.mode == TravelMode.Transfer })
         assertTrue(route.walkMetres > 0 && route.walkMetres < route.metres)
         for ((a, b) in route.legs.zipWithNext()) assertEquals(a.to.point, b.from.point)
-        for (leg in route.legs) {
-            val line = Guidance(leg.path.points)
-            assertEquals(0.0, line.locate(leg.path.points.first()).gap, 0.01)
-            assertEquals(0.0, line.locate(leg.path.points.last()).remaining, 1.0)
+        val rides = route.legs.filter { it.mode == TravelMode.Ride }
+        assertEquals(2, rides.size)
+        val transfer = route.legs.single { it.mode == TravelMode.Transfer }
+        assertEquals(transfer.from, rides[0].to)
+        assertEquals(transfer.to, rides[1].from)
+        for (ride in rides) {
+            assertNotNull(ride.from.stationId)
+            assertNotNull(ride.to.stationId)
+            val uri = amapRideIntent(ride).data!!
+            assertEquals(ride.from.name, uri.getQueryParameter("sname"))
+            assertEquals(ride.to.name, uri.getQueryParameter("dname"))
         }
     }
 
     @Test
-    fun rightTurnAndOffRoute() {
-        val line =
-            Guidance(
-                listOf(GeoPoint(120.0, 30.0), GeoPoint(120.0, 30.001), GeoPoint(120.001, 30.001))
-            )
-        assertEquals("右转", line.turns.single().direction)
-        assertTrue(line.locate(GeoPoint(120.002, 30.0)).gap > 50)
+    fun planningButtonOpensFirstRideDirectly() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val outgoing = LinkedBlockingQueue<Intent>()
+        val monitor =
+            object : ActivityMonitor() {
+                override fun onStartActivity(intent: Intent): ActivityResult? {
+                    if (intent.`package` != "com.autonavi.minimap") return null
+                    outgoing.add(Intent(intent))
+                    return ActivityResult(Activity.RESULT_OK, null)
+                }
+            }
+        instrumentation.addMonitor(monitor)
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use {
+                val deadline = SystemClock.elapsedRealtime() + 120_000
+                var clicked = false
+                while (!clicked && SystemClock.elapsedRealtime() < deadline) {
+                    val root = instrumentation.uiAutomation.rootInActiveWindow
+                    var node = root?.findAccessibilityNodeInfosByText("规划并打开高德")?.firstOrNull()
+                    while (node != null && !node.isClickable) node = node.parent
+                    clicked = node?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                    if (!clicked) SystemClock.sleep(250)
+                }
+                assertTrue("Could not activate the planning button", clicked)
+                val uri = outgoing.poll(180, TimeUnit.SECONDS)?.data
+                assertNotNull("No direct AMap handoff after planning", uri)
+                assertEquals("保健路南", uri!!.getQueryParameter("sname"))
+                assertEquals("南大街南", uri.getQueryParameter("dname"))
+                assertEquals("3", uri.getQueryParameter("t"))
+            }
+        } finally {
+            instrumentation.removeMonitor(monitor)
+        }
+    }
+
+    @Test
+    fun amapBikeUriUsesCorrectDatumAndEncodesNames() {
+        val from = Place(GeoPoint(120.2950, 30.4244), "借车 A&B", "hz:1")
+        val to = Place(GeoPoint(120.3880, 30.4428), "还车#2 + 西", "hz:2")
+        val ride =
+            JourneyLeg(from, to, TravelMode.Ride, RidePath(listOf(from.point, to.point), 1000.0))
+        val intent = amapRideIntent(ride)
+        val uri = intent.data!!
+        assertEquals(android.content.Intent.ACTION_VIEW, intent.action)
+        assertEquals("com.autonavi.minimap", intent.`package`)
+        assertEquals("amapuri", uri.scheme)
+        assertEquals("route", uri.host)
+        assertEquals("/plan/", uri.path)
+        assertEquals("3", uri.getQueryParameter("t"))
+        assertEquals("bike", uri.getQueryParameter("rideType"))
+        assertEquals("1", uri.getQueryParameter("dev"))
+        assertEquals(from.name, uri.getQueryParameter("sname"))
+        assertEquals(to.name, uri.getQueryParameter("dname"))
+        assertEquals(from.point.lon, uri.getQueryParameter("slon")!!.toDouble(), 1e-6)
+        assertEquals(from.point.lat, uri.getQueryParameter("slat")!!.toDouble(), 1e-6)
+        assertEquals(to.point.lon, uri.getQueryParameter("dlon")!!.toDouble(), 1e-6)
+        assertEquals(to.point.lat, uri.getQueryParameter("dlat")!!.toDouble(), 1e-6)
+        for (mode in listOf(TravelMode.Walk, TravelMode.Transfer)) {
+            assertThrows(IllegalArgumentException::class.java) {
+                amapRideIntent(ride.copy(mode = mode))
+            }
+        }
+        val unavailable =
+            object : android.content.ContextWrapper(context) {
+                override fun startActivity(intent: android.content.Intent) {
+                    throw android.content.ActivityNotFoundException()
+                }
+            }
+        assertNotNull(openAmapRide(unavailable, ride))
     }
 }
