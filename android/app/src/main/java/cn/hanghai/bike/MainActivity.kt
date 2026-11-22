@@ -129,6 +129,7 @@ private class BikeData(private val context: android.content.Context) {
     val catalog = Catalog.load(context.assets)
     val stationOverview = StationOverview(catalog.stations)
     val map = CityMap.open(context)
+    val railway by lazy { RailNetwork(context.assets) }
     val planner by lazy {
         JourneyPlanner(
             catalog,
@@ -155,6 +156,22 @@ private sealed interface AppData {
 }
 
 class MainActivity : ComponentActivity() {
+    private var shared by mutableStateOf<String?>(null)
+
+    private fun acceptShare(input: android.content.Intent?) {
+        if (input?.action == android.content.Intent.ACTION_SEND)
+            shared =
+                input
+                    .getCharSequenceExtra(android.content.Intent.EXTRA_TEXT)
+                    ?.toString()
+                    ?.take(5000)
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        acceptShare(intent)
+    }
+
     @Suppress("DEPRECATION")
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
@@ -179,6 +196,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) acceptShare(intent)
         enableEdgeToEdge()
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light) {
@@ -205,7 +223,7 @@ class MainActivity : ComponentActivity() {
                     when (val loaded = app) {
                         AppData.Loading -> LoadScreen(false)
                         AppData.Failed -> LoadScreen(true)
-                        is AppData.Ready -> BikeHome(loaded.data)
+                        is AppData.Ready -> BikeHome(loaded.data, shared) { shared = null }
                     }
                 }
             }
@@ -252,7 +270,7 @@ private val PlaceSaver =
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BikeHome(data: BikeData) {
+private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     var origin by
         rememberSaveable(stateSaver = PlaceSaver) {
             mutableStateOf(Place(GeoPoint(120.2950, 30.4244), "保健路附近"))
@@ -264,6 +282,17 @@ private fun BikeHome(data: BikeData) {
     var requested by rememberSaveable { mutableStateOf(false) }
     var openAfterPlanning by remember { mutableStateOf(false) }
     var plan by remember { mutableStateOf<Journey?>(null) }
+    var options by remember { mutableStateOf(emptyList<Journey>()) }
+    var budget by rememberSaveable { mutableStateOf(0) }
+    var editingBudget by rememberSaveable { mutableStateOf(false) }
+    var importText by rememberSaveable { mutableStateOf("") }
+    var sharedPending by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(shared) {
+        if (shared != null) {
+            sharedPending = shared
+            consumed()
+        }
+    }
     var error by remember { mutableStateOf<String?>(null) }
     var working by remember { mutableStateOf(false) }
     var choosing by rememberSaveable { mutableStateOf<Endpoint?>(null) }
@@ -284,6 +313,8 @@ private fun BikeHome(data: BikeData) {
     fun update(endpoint: Endpoint, place: Place) {
         if (endpoint == Endpoint.Origin) origin = place else destination = place
         requested = false
+        options = emptyList()
+        importText = ""
         working = false
         plan = null
         error = null
@@ -306,9 +337,10 @@ private fun BikeHome(data: BikeData) {
         tapped = null
     }
     LaunchedEffect(picking) { if (picking != null) scroll.animateScrollTo(0) }
-    LaunchedEffect(origin, destination, requested) {
+    LaunchedEffect(origin, destination, requested, budget) {
         if (!requested) return@LaunchedEffect
         working = true
+        options = emptyList()
         plan = null
         error = null
         try {
@@ -317,6 +349,17 @@ private fun BikeHome(data: BikeData) {
                     data.planner.plan(origin, destination)
                 }
             plan = result
+            if (budget > 0) {
+                options =
+                    listOf(result) +
+                        kotlinx.coroutines.runInterruptible(Dispatchers.Default) {
+                            data.railway.alternatives(result, budget, data.planner, data.catalog)
+                        }
+                plan =
+                    options
+                        .filterNot { it.hasEstimates }
+                        .minWithOrNull(compareBy({ it.minutes }, { it.fare })) ?: result
+            }
             if (openAfterPlanning) {
                 openAfterPlanning = false
                 if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
@@ -366,6 +409,7 @@ private fun BikeHome(data: BikeData) {
                     onSelect = {
                         picking = null
                         openAfterPlanning = false
+                        importText = ""
                         choosing = it
                     },
                     onSwap = {
@@ -373,24 +417,119 @@ private fun BikeHome(data: BikeData) {
                         origin = destination
                         destination = old
                         plan = null
+                        requested = false
+                        options = emptyList()
                         openAfterPlanning = false
                         launchError = null
                     },
                     onPlan = {
                         val current = plan
                         if (current == null) {
-                            openAfterPlanning = true
+                            openAfterPlanning = budget == 0
                             requested = true
                         } else {
                             current.legs.firstOrNull { it.mode == TravelMode.Ride }?.let(::openRide)
                         }
                     },
+                    budget = budget,
+                    editBudget = { editingBudget = true },
                     hasRide = plan?.legs?.any { it.mode == TravelMode.Ride },
                 )
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (options.isNotEmpty()) {
+                    Text("比较方案", style = MaterialTheme.typography.titleMedium)
+                    if (options.size == 1) Text("此预算和起终点下没有合适的轨道方案。")
+                    for (choice in options) {
+                        val rail = choice.legs.mapNotNull { it.train }
+                        val base = options.first()
+                        val delta = base.minutes - choice.minutes
+                        val change =
+                            when {
+                                choice == base || base.hasEstimates || choice.hasEstimates -> ""
+                                delta > 0 -> " · 省 ${delta} 分钟"
+                                delta < 0 -> " · 多 ${-delta} 分钟"
+                                else -> " · 用时相当"
+                            }
+                        OutlinedButton(
+                            onClick = { plan = choice },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.fillMaxWidth()) {
+                                Text(
+                                    (if (choice == plan) "✓ " else "") +
+                                        (if (rail.isEmpty()) "不坐轨道"
+                                        else "乘 ${rail.sumOf { it.stops }} 站") +
+                                        " · 票价 ${choice.fare} 元"
+                                )
+                                Text(
+                                    (if (choice.hasEstimates) "接驳时间待确认"
+                                    else "约 ${choice.minutes} 分钟") + change,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                    }
+                }
                 plan?.let { result -> RouteCard(result, ::openRide) }
             }
         }
+    }
+    if (editingBudget) {
+        var value by rememberSaveable { mutableStateOf(budget.toString()) }
+        AlertDialog(
+            onDismissRequest = { editingBudget = false },
+            title = { Text("单程轨道票价预算") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value,
+                        { if (it.length <= 4 && it.all(Char::isDigit)) value = it },
+                        label = { Text("每人最多花多少元") },
+                        singleLine = true,
+                        keyboardOptions =
+                            androidx.compose.foundation.text.KeyboardOptions(
+                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                            ),
+                    )
+                    Text("填 0 只规划骑行。填入预算后可比较不同票价和全程用时。")
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = value.toIntOrNull() != null,
+                    onClick = {
+                        if (budget != value.toInt()) {
+                            budget = value.toInt()
+                            requested = false
+                            working = false
+                            options = emptyList()
+                            plan = null
+                            openAfterPlanning = false
+                        }
+                        editingBudget = false
+                    },
+                ) {
+                    Text("确定")
+                }
+            },
+            dismissButton = { TextButton(onClick = { editingBudget = false }) { Text("取消") } },
+        )
+    }
+    sharedPending?.let { incoming ->
+        fun pick(endpoint: Endpoint) {
+            importText = incoming
+            choosing = endpoint
+            sharedPending = null
+        }
+        AlertDialog(
+            onDismissRequest = { sharedPending = null },
+            title = { Text("使用分享的地点") },
+            text = { Text(incoming.take(160), maxLines = 3, overflow = TextOverflow.Ellipsis) },
+            confirmButton = {
+                TextButton(onClick = { pick(Endpoint.Destination) }) { Text("选作终点") }
+            },
+            dismissButton = { TextButton(onClick = { pick(Endpoint.Origin) }) { Text("选作起点") } },
+        )
     }
     launchError?.let { message ->
         AlertDialog(
@@ -403,6 +542,7 @@ private fun BikeHome(data: BikeData) {
     choosing?.let { which ->
         PlacePicker(
             data.map,
+            importText,
             which,
             if (which == Endpoint.Origin) origin else destination,
             { choosing = null },
@@ -489,6 +629,8 @@ private fun TripPicker(
     onSelect: (Endpoint) -> Unit,
     onSwap: () -> Unit,
     onPlan: () -> Unit,
+    budget: Int,
+    editBudget: () -> Unit,
     hasRide: Boolean?,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -519,7 +661,9 @@ private fun TripPicker(
                     Text("⇅", fontSize = 23.sp, fontWeight = FontWeight.Medium)
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            TextButton(onClick = editBudget, enabled = !working) {
+                Text(if (budget == 0) "轨道预算 · 0 元（仅骑行）" else "轨道预算 · 最多 ${budget} 元")
+            }
             Button(
                 onClick = onPlan,
                 enabled = !working && hasRide != false,
@@ -533,7 +677,8 @@ private fun TripPicker(
                 Text(
                     when {
                         working -> "正在规划路线"
-                        hasRide == false -> "全程步行"
+                        hasRide == false -> "查看下方路线"
+                        budget > 0 && hasRide == null -> "比较骑行与轨道方案"
                         hasRide == true -> "打开首段高德骑行"
                         else -> "规划并打开高德"
                     },
@@ -603,6 +748,7 @@ private fun RouteCard(plan: Journey, openRide: (JourneyLeg) -> Unit) {
         ) {
             val title =
                 when {
+                    plan.fare > 0 -> "轨道接驳 · ${plan.fare} 元"
                     plan.legs.any { it.mode == TravelMode.Transfer } -> "跨城换骑"
                     plan.legs.none { it.mode == TravelMode.Ride } -> "全程步行"
                     else -> "同城骑行"
@@ -615,14 +761,21 @@ private fun RouteCard(plan: Journey, openRide: (JourneyLeg) -> Unit) {
                 },
                 style = MaterialTheme.typography.titleLarge,
             )
-            Text("还车点 · ${plan.returnStation.displayName}", fontWeight = FontWeight.SemiBold)
-            Text(
-                listOf(plan.returnStation.city, plan.returnStation.address)
-                    .filter(String::isNotBlank)
-                    .joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall,
-            )
+            if (plan.fare == 0 || plan.legs.any { it.mode == TravelMode.Ride }) {
+                Text("还车点 · ${plan.returnStation.displayName}", fontWeight = FontWeight.SemiBold)
+                Text(
+                    listOf(plan.returnStation.city, plan.returnStation.address)
+                        .filter(String::isNotBlank)
+                        .joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (plan.fare > 0) Text("普通成人单程票 · 含约 7 分钟进出站及候车，每次换乘另计约 4 分钟。")
             if (plan.hasEstimates) Text("部分路段仅有直线距离，实际里程以导航为准。")
+            else if (plan.fare > 0)
+                Text(
+                    "接驳步行约 ${plan.walkMetres.toInt()} 米 · 骑行 ${formatDistance(plan.legs.filter { it.mode == TravelMode.Ride }.sumOf { it.path.metres })}"
+                )
             else if (plan.legs.isNotEmpty())
                 Text("全程 ${formatDistance(plan.metres)} · 其中步行约 ${plan.walkMetres.toInt()} 米")
             for (leg in plan.legs) {
@@ -631,10 +784,18 @@ private fun RouteCard(plan: Journey, openRide: (JourneyLeg) -> Unit) {
                 val distance = formatDistance(leg.path.metres)
                 val distanceLabel = if (leg.path.straightLine) "直线 $distance" else distance
                 Text(
-                    "${leg.from.name} → ${leg.to.name} · $distanceLabel",
+                    if (leg.train != null)
+                        "${leg.from.name}上车 → ${leg.to.name} · 往${leg.train.direction}方向"
+                    else "${leg.from.name} → ${leg.to.name} · $distanceLabel",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (leg.mode == TravelMode.Ride) {
+                    if (!leg.path.straightLine)
+                        Text(
+                            "预计骑行 ${kotlin.math.ceil(leg.path.metres / BIKE_METRES_PER_MINUTE).toInt()} 分钟"
+                        )
+                    if (leg.renewAfter) Text("在此先完成还车，再借车开始下一段。")
+                    if (leg.path.needsRenewal()) Text("本段可能骑满一小时，沿线未找到合适的换借点。")
                     OutlinedButton(onClick = { openRide(leg) }) { Text("打开高德骑行") }
                 }
             }
@@ -650,20 +811,49 @@ internal fun formatDistance(metres: Double): String =
 @Composable
 private fun PlacePicker(
     store: CityMap,
+    initialText: String,
     endpoint: Endpoint,
     current: Place,
     dismiss: () -> Unit,
     onMap: () -> Unit,
     select: (Place) -> Unit,
 ) {
-    var query by rememberSaveable(endpoint) { mutableStateOf("") }
+    var query by rememberSaveable(endpoint, initialText) { mutableStateOf(initialText) }
+    var rawGcj by rememberSaveable { mutableStateOf(true) }
+    var parsed by remember { mutableStateOf<Place?>(null) }
+    var importMessage by remember { mutableStateOf<String?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
     var city by rememberSaveable(endpoint) { mutableStateOf("全部") }
+    val shops = remember(context) { ImportedShops(context) }
+    val saved = remember(query, city) { if (city == "全部") shops.matches(query) else emptyList() }
+    val link = remember(query) { mapShareLink(query) }
+    val direct = remember(query, rawGcj) { parseMapPlace(query, rawGcj) }
+    LaunchedEffect(query) {
+        parsed = null
+        importMessage = null
+        if (link != null && direct == null) {
+            importMessage = "正在读取高德分享地点…"
+            parsed =
+                kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+                    try {
+                        resolveMapShare(query)
+                    } catch (_: java.io.IOException) {
+                        null
+                    } catch (_: IllegalArgumentException) {
+                        null
+                    }
+                }
+            importMessage = if (parsed == null) "分享中未读到坐标，可粘贴经纬度或在地图上选点。" else null
+        }
+    }
     var results by remember { mutableStateOf(emptyList<MapPlace>()) }
     var busy by remember { mutableStateOf(true) }
     LaunchedEffect(store, query, city, current) {
         busy = true
         kotlinx.coroutines.delay(140)
-        results = withContext(Dispatchers.IO) { store.search(query, current.point, city) }
+        results =
+            if (link != null || direct != null) emptyList()
+            else withContext(Dispatchers.IO) { store.search(query, current.point, city) }
         busy = false
     }
     ModalBottomSheet(
@@ -684,10 +874,10 @@ private fun PlacePicker(
             }
             OutlinedTextField(
                 value = query,
-                onValueChange = { query = it },
+                onValueChange = { query = it.take(5000) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("搜地名、地址、站号、拼音或首字母") },
+                placeholder = { Text("搜店名、地址，或粘贴高德分享、经纬度") },
                 leadingIcon = { Icon(Icons.Default.Search, null) },
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -697,10 +887,40 @@ private fun PlacePicker(
                     { Text(item) },
                 )
             }
-            if (busy) Text("正在查找…", Modifier.padding(10.dp))
-            else if (results.isEmpty()) Text("没有匹配地点，可在地图上选点", Modifier.padding(10.dp))
+            if (direct != null && link == null)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(rawGcj, { rawGcj = true }, { Text("高德坐标") })
+                    FilterChip(!rawGcj, { rawGcj = false }, { Text("GPS 坐标") })
+                }
+            val imported = direct ?: parsed
+            if (imported != null)
+                Button(
+                    onClick = {
+                        shops.remember(imported)
+                        select(imported)
+                    }
+                ) {
+                    Text("使用" + imported.name)
+                }
+            importMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            if (query.isNotBlank() && link == null && direct == null)
+                TextButton(
+                    onClick = {
+                        if (!searchAmap(context, query, current.point))
+                            importMessage = "请安装高德地图，或使用下方离线结果。"
+                    }
+                ) {
+                    Text("去高德搜「${query.take(18)}」")
+                }
+            if (link != null || imported != null) Spacer(Modifier.height(2.dp))
+            else if (busy) Text("正在查找…", Modifier.padding(10.dp))
+            else if (results.isEmpty() && saved.isEmpty())
+                Text("本地未收录，可去高德搜店名，再分享给杭海骑行。", Modifier.padding(10.dp))
             else
                 LazyColumn(Modifier.heightIn(max = 430.dp)) {
+                    items(saved) { place ->
+                        TextButton(onClick = { select(place) }) { Text("${place.name} · 已导入") }
+                    }
                     items(results) { hit ->
                         Surface(
                             onClick = { select(hit.place) },
@@ -742,6 +962,9 @@ private fun SourcesSheet(catalog: Catalog, close: () -> Unit) {
             Text("部分站点已经叮达样本核对。站点坐标按跨城样本估算对齐，临近道路的接入段和停车区域需以现场为准。")
             Text(
                 "离线地图与地名覆盖杭州市及海宁市行政边界，来源为 2026-11-01 的 OpenStreetMap 数据。步行距离含选点和站点接入道路的估算。跨城换借使用南大街南。"
+            )
+            Text(
+                "轨道票价取自 2026-11-06 站间表快照（OpenMetro、杭州地铁查询、杭州日报转载的杭海城际票价图）。在临平南高铁站分段计价。线路来自 OpenStreetMap，时间为静态估算。"
             )
             Text(
                 "骑行道路和地图 © OpenStreetMap contributors · ODbL 1.0\nopenstreetmap.org/copyright",

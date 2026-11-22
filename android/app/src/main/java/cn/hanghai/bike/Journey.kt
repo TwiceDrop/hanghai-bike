@@ -10,6 +10,7 @@ enum class TravelMode {
     Walk,
     Ride,
     Transfer,
+    Rail,
 }
 
 data class JourneyLeg(
@@ -18,6 +19,8 @@ data class JourneyLeg(
     val mode: TravelMode,
     val path: RidePath,
     val city: String = "",
+    val renewAfter: Boolean = false,
+    val train: TrainSection? = null,
 )
 
 data class Journey(
@@ -25,13 +28,21 @@ data class Journey(
     val destination: Place,
     val returnStation: Station,
     val legs: List<JourneyLeg>,
+    val fare: Int = 0,
 ) {
     val hasEstimates = legs.any { it.path.straightLine }
     val metres = legs.sumOf { it.path.metres }
-    val walkMetres = legs.filter { it.mode != TravelMode.Ride }.sumOf { it.path.metres }
+    val walkMetres =
+        legs
+            .filter { it.mode == TravelMode.Transfer || it.mode == TravelMode.Walk }
+            .sumOf { it.path.metres }
     val minutes =
         ceil(
-                (metres - walkMetres) / 235.0 +
+                legs.filter { it.mode == TravelMode.Ride }.sumOf { it.path.metres } /
+                    BIKE_METRES_PER_MINUTE +
+                    legs.sumOf { it.train?.seconds ?: 0 } / 60.0 +
+                    legs.count { it.renewAfter } * 2 +
+                    (if (fare > 0) 7 else 0) +
                     walkMetres / 75.0 +
                     (if (legs.any { it.mode == TravelMode.Transfer }) 4 else 0)
             )
@@ -47,6 +58,7 @@ class JourneyPlanner(
 ) {
     private data class Access(val station: Station, val walk: RidePath)
 
+    private val renewals = RentalStops(catalog, bikes)
     private val active = catalog.stations.filterNot(Station::inactive)
 
     private fun access(place: Place, leaving: Boolean): Access {
@@ -74,6 +86,16 @@ class JourneyPlanner(
                 if (leaving) RidePath.unverified(place.point, first.first.point)
                 else RidePath.unverified(first.first.point, place.point),
             )
+    }
+
+    internal fun railAccess(from: Place, to: Place): List<JourneyLeg> {
+        if (from.point.distanceTo(to.point) < 1) return emptyList()
+        if (from.point.distanceTo(to.point) <= 1000) {
+            walks.path(from.point, to.point, 1500.0)?.let {
+                return listOf(JourneyLeg(from, to, TravelMode.Walk, it))
+            }
+        }
+        return plan(from, to).legs
     }
 
     fun plan(origin: Place, destination: Place): Journey {
@@ -110,7 +132,9 @@ class JourneyPlanner(
                     val path =
                         if (ride.straightLine) ride
                         else RidePath(listOf(from.point) + ride.points + to.point, leg.metres)
-                    add(JourneyLeg(from, to, TravelMode.Ride, path, leg.from.city))
+                    addAll(
+                        renewals.split(JourneyLeg(from, to, TravelMode.Ride, path, leg.from.city))
+                    )
                 }
             }
             if (end.walk.metres > 0)
@@ -124,5 +148,6 @@ internal fun JourneyLeg.title() =
     when (mode) {
         TravelMode.Walk -> "步行至${to.name}"
         TravelMode.Transfer -> "还车后步行至${to.name}换借"
-        TravelMode.Ride -> "骑行至${to.name}还车"
+        TravelMode.Ride -> if (renewAfter) "到${to.name}还车，再借车" else "骑行至${to.name}还车"
+        TravelMode.Rail -> "${train!!.line} · ${to.name}下车（${train.stops}站）"
     }

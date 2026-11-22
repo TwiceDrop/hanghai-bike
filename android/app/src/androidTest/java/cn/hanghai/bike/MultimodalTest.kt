@@ -1,0 +1,102 @@
+package cn.hanghai.bike
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class MultimodalTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val catalog by lazy { Catalog.load(context.assets) }
+    private val planner by lazy {
+        JourneyPlanner(
+            catalog,
+            Planner(catalog, RoadNetwork.load(context)),
+            WalkNetwork.load(context),
+        )
+    }
+
+    @Test
+    fun importedShopAndCoordinateDatums() {
+        val gcj = "120.16863,30.24918"
+        val high = parseMapPlace(gcj)!!
+        val gps = parseMapPlace("30.24918，120.16863", false)!!
+        assertEquals(GeoPoint(120.16863, 30.24918), gps.point)
+        assertTrue(high.point.distanceTo(gps.point) in 300.0..850.0)
+        val shop = parseMapPlace("【小吃铺】 https://uri.amap.com/marker?position=$gcj")!!
+        assertEquals("小吃铺", shop.name)
+        assertEquals(high.point, shop.point)
+        for (param in listOf("q=30.24918%2C120.16863%2C小吃铺", "p=B0123,30.24918,120.16863,小吃铺,杭州")) {
+            val fromShare = parseMapPlace("https://m.amap.com/?$param")!!
+            assertEquals("小吃铺", fromShare.name)
+            assertEquals(high.point, fromShare.point)
+        }
+        assertNull(parseMapPlace("123,456"))
+        assertNull(mapShareLink("https://surl.amap.com.example.org/xx"))
+        assertNull(parseMapPlace("https://www.amap.com/search?center=$gcj"))
+    }
+
+    @Test
+    fun longRentalGetsRoutableIntermediateStation() {
+        fun station(p: GeoPoint) =
+            catalog.stations
+                .filter { it.city == "杭州" && !it.inactive }
+                .minBy { it.point.distanceTo(p) }
+        val from = station(GeoPoint(120.1198, 30.2817))
+        val to = station(GeoPoint(120.2855, 30.3099))
+        val route = planner.plan(from.asPlace(), to.asPlace())
+        val rentals = route.legs.filter { it.mode == TravelMode.Ride }
+        android.util.Log.i(
+            "HangHaiVerify",
+            rentals.joinToString { "${it.to.name} ${it.path.metres.toInt()}m" },
+        )
+        assertTrue(rentals.size > 1)
+        assertEquals(from.id, rentals.first().from.stationId)
+        assertEquals(to.id, rentals.last().to.stationId)
+        assertTrue(
+            rentals.dropLast(1).all {
+                it.renewAfter && !catalog.byId.getValue(it.to.stationId!!).inactive
+            }
+        )
+        assertFalse(rentals.last().renewAfter)
+        for (leg in rentals) {
+            assertFalse(leg.path.straightLine)
+            assertFalse(leg.path.needsRenewal())
+            assertEquals(leg.to.name, amapRideIntent(leg).data!!.getQueryParameter("dname"))
+        }
+        for ((a, b) in rentals.zipWithNext()) assertEquals(a.to, b.from)
+    }
+
+    @Test
+    fun officialStationPairsAndPartialRailWithinBudget() {
+        val network = RailNetwork(context.assets)
+        fun index(name: String) =
+            network.stations.indexOfFirst { it.name == name }.also { assertTrue(it >= 0) }
+        fun fare(a: String, b: String) = network.fare(index(a), index(b))
+        val boundary = "临平南高铁站"
+        val end = "浙大国际校区"
+        assertEquals(2, fare(boundary, "许村"))
+        assertEquals(4, fare(boundary, "海宁高铁西站"))
+        assertEquals(9, fare(boundary, end))
+        assertEquals(fare("武林广场", boundary) + 9, fare("武林广场", end))
+        val from = network.stations[index(boundary)]
+        val to = network.stations[index(end)]
+        val base = planner.plan(from, to)
+        assertTrue(network.alternatives(base, 1, planner, catalog).isEmpty())
+        val options = network.alternatives(base, 9, planner, catalog)
+        assertTrue(options.any { it.fare < 9 })
+        assertTrue(options.any { it.fare == 9 && it.legs.sumOf { l -> l.train?.stops ?: 0 } == 11 })
+        for (j in options) {
+            assertTrue(j.fare in 2..9)
+            assertEquals(from.point, j.legs.first().from.point)
+            assertEquals(to.point, j.legs.last().to.point)
+            for ((a, b) in j.legs.zipWithNext()) assertEquals(a.to.point, b.from.point)
+            android.util.Log.i(
+                "HangHaiVerify",
+                "票价${j.fare}, ${j.minutes}分钟, 站数${j.legs.sumOf { it.train?.stops ?: 0 }}, ${j.legs.map { it.title() }}",
+            )
+        }
+    }
+}

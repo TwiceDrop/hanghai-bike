@@ -327,7 +327,7 @@ internal fun RouteMap(
             for (line in lines) {
                 val leg = line.leg
                 val displayPath = if (key == null) line.regionalPath else line.path
-                val walking = leg.mode != TravelMode.Ride
+                val walking = leg.mode == TravelMode.Walk || leg.mode == TravelMode.Transfer
                 val centre = camera.offset(leg.from.point, size)
                 val scale = (size.width / camera.widthMetres).toFloat()
                 withTransform({
@@ -353,7 +353,9 @@ internal fun RouteMap(
                         )
                     drawPath(
                         displayPath,
-                        if (walking) TransferOrange else rideColor(leg.city),
+                        if (walking) TransferOrange
+                        else if (leg.mode == TravelMode.Rail) Color(0xFF4867AD)
+                        else rideColor(leg.city),
                         style =
                             Stroke(
                                 (if (walking) 3.dp else 4.dp).toPx() / scale,
@@ -363,14 +365,17 @@ internal fun RouteMap(
                             ),
                     )
                 }
+                if (leg.renewAfter)
+                    drawPin(camera.offset(leg.to.point, size), TransferOrange, "借", 10f)
                 if (leg.mode == TravelMode.Transfer) drawPin(centre, TransferOrange, "换", 10f)
             }
             if (route != null || picking != null) {
                 drawPin(camera.offset(origin.point, size), HangzhouGreen, "起", 11f)
                 drawPin(camera.offset(destination.point, size), HainingPurple, "终", 11f)
-                route?.returnStation?.let {
-                    drawPin(camera.offset(it.point, size), rideColor(it.city), "还", 10f)
-                }
+                route
+                    ?.takeIf { it.fare == 0 || it.legs.any { leg -> leg.mode == TravelMode.Ride } }
+                    ?.returnStation
+                    ?.let { drawPin(camera.offset(it.point, size), rideColor(it.city), "还", 10f) }
             }
             val metres = scaleLengths.lastOrNull { it < camera.widthMetres / 3 } ?: 5
             val scale = size.width * metres.toFloat() / camera.widthMetres.toFloat()

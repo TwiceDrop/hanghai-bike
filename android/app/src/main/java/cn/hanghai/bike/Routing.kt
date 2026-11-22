@@ -217,6 +217,17 @@ data class RoutePlan(val origin: Station, val destination: Station, val legs: Li
 }
 
 class Planner(private val catalog: Catalog, private val roads: RoadNetwork) {
+    internal fun connector(from: GeoPoint, to: GeoPoint): RidePath? {
+        if (from.distanceTo(to) < 1.0) return measured(listOf(from, to))
+        val ride = roads.ride(from, to, 8000) ?: return null
+        return measured(listOf(from) + ride.points + to)
+    }
+
+    internal fun between(from: GeoPoint, to: GeoPoint): RidePath {
+        val ride = roads.ride(from, to, 80_000) ?: return RidePath.unverified(from, to)
+        return measured(listOf(from) + ride.points + to)
+    }
+
     @JvmOverloads
     fun plan(origin: Station, destination: Station, allowEstimates: Boolean = false): RoutePlan {
         check(origin.id != destination.id) { "请选择两个不同的站点" }

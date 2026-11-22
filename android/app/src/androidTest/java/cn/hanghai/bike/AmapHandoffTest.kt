@@ -5,11 +5,14 @@ import android.app.Instrumentation.ActivityMonitor
 import android.app.Instrumentation.ActivityResult
 import android.content.Intent
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.LinkedBlockingQueue
@@ -21,6 +24,35 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class AmapHandoffTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun importedShopReturnsToEndpointAndBudgetShowsComparisons() {
+        val ctx = ui.activity
+        val send =
+            Intent(ctx, MainActivity::class.java)
+                .setAction(Intent.ACTION_SEND)
+                .setType("text/plain")
+                .putExtra(
+                    Intent.EXTRA_TEXT,
+                    "【测试小吃铺】 https://uri.amap.com/marker?position=120.39,30.44",
+                )
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        ui.runOnUiThread { ctx.startActivity(send) }
+        fun waitText(text: String) {
+            ui.waitUntil(120_000) { ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+        }
+        waitText("选作终点")
+        ui.onNodeWithText("选作终点").performClick()
+        waitText("使用测试小吃铺")
+        ui.onNodeWithText("使用测试小吃铺").performClick()
+        waitText("测试小吃铺")
+        ui.onNodeWithText("轨道预算 · 0 元（仅骑行）").performScrollTo().performClick()
+        ui.onNode(hasSetTextAction()).performTextReplacement("4")
+        ui.onNodeWithText("确定").performClick()
+        ui.onNodeWithText("比较骑行与轨道方案").performScrollTo().performClick()
+        waitText("比较方案")
+        ui.onNodeWithText("比较方案").performScrollTo().assertIsDisplayed()
+    }
 
     @Test
     fun planningButtonOpensFirstRideDirectly() {
