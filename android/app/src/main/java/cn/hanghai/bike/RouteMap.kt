@@ -4,6 +4,8 @@ import android.graphics.BitmapFactory
 import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -42,9 +44,11 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -73,7 +77,7 @@ val TransferOrange = Color(0xFF9C5522)
 
 fun rideColor(city: String): Color = if (city == "杭州") HangzhouGreen else HainingPurple
 
-private data class Camera(val centre: GeoPoint, val widthMetres: Double) {
+internal data class Camera(val centre: GeoPoint, val widthMetres: Double) {
     fun offset(point: GeoPoint, size: Size): Offset {
         val scale = size.width / widthMetres
         return Offset(
@@ -96,17 +100,32 @@ private data class Camera(val centre: GeoPoint, val widthMetres: Double) {
         return GeoBounds(lower.lon, lower.lat, upper.lon, upper.lat)
     }
 
-    fun move(pan: Offset, zoom: Float, width: Int): Camera {
-        if (width <= 0) return this
-        val scale = widthMetres / width
+    // Compose reports the centroid from before this event's pan; the fingers now sit at focus +
+    // pan.
+    fun move(focus: Offset, pan: Offset, zoom: Float, size: IntSize): Camera {
+        if (size.width <= 0 || size.height <= 0 || !zoom.isFinite() || zoom <= 0f) return this
+        val width = (widthMetres / zoom).coerceIn(80.0, 800_000.0)
+        val nextScale = width / size.width
+        val scaleChange = (widthMetres - width) / size.width
+        val dx = (focus.x - size.width / 2.0) * scaleChange - pan.x * nextScale
+        val dy = (focus.y - size.height / 2.0) * scaleChange - pan.y * nextScale
         return Camera(
             GeoPoint(
-                (centre.lon - pan.x * scale / METRES_PER_LON).coerceIn(118.20, 121.15),
-                (centre.lat + pan.y * scale / METRES_PER_LAT).coerceIn(28.98, 30.82),
+                (centre.lon + dx / METRES_PER_LON).coerceIn(
+                    regionalBounds.west,
+                    regionalBounds.east,
+                ),
+                (centre.lat - dy / METRES_PER_LAT).coerceIn(
+                    regionalBounds.south,
+                    regionalBounds.north,
+                ),
             ),
-            (widthMetres / zoom).coerceIn(80.0, 800_000.0),
+            width,
         )
     }
+
+    fun zoomBy(factor: Float, size: IntSize) =
+        move(Offset(size.width / 2f, size.height / 2f), Offset.Zero, factor, size)
 
     companion object {
         fun fit(bounds: GeoBounds, size: IntSize): Camera {
@@ -169,14 +188,29 @@ internal fun RouteMap(
     }
     val sizePx = Size(viewSize.width.toFloat(), viewSize.height.toFloat())
     val density = LocalDensity.current
+    var touching by remember { mutableStateOf(false) }
+    val metresPerDp = camera.widthMetres * density.density / viewSize.width.coerceAtLeast(1)
+    val band = if (touching || viewSize.width == 0) null else StationOverview.band(metresPerDp)
+    var level by remember(stations) { mutableStateOf(stations.initialLevel) }
+    LaunchedEffect(stations, band) {
+        if (band != null) level = withContext(Dispatchers.Default) { stations.level(band) }
+    }
     val markers =
-        remember(stations, camera, viewSize, density) {
+        remember(level, camera, viewSize, density) {
             if (viewSize.width == 0) emptyList()
-            else
-                stations.markers(
-                    camera.bounds(sizePx),
-                    camera.widthMetres * with(density) { 1.dp.toPx() } / viewSize.width,
+            else {
+                val view = camera.bounds(sizePx)
+                val lonPad = 18 * metresPerDp / METRES_PER_LON
+                val latPad = 18 * metresPerDp / METRES_PER_LAT
+                level.visible(
+                    GeoBounds(
+                        view.west - lonPad,
+                        view.south - latPad,
+                        view.east + lonPad,
+                        view.north + latPad,
+                    )
                 )
+            }
         }
     val visibleMarkers by rememberUpdatedState(markers)
     val countPaint =
@@ -234,8 +268,27 @@ internal fun RouteMap(
                 .onSizeChanged { viewSize = it }
                 .semantics { contentDescription = "还车点地图，共 ${stations.active.size} 个站，点数字放大" }
                 .pointerInput(Unit) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        camera = camera.move(pan, zoom, size.width)
+                    // Observe contact lifetime without consuming the tap or the parent's unconsumed
+                    // drags.
+                    try {
+                        awaitEachGesture {
+                            awaitFirstDown(
+                                requireUnconsumed = false,
+                                pass = PointerEventPass.Initial,
+                            )
+                            touching = true
+                            do {
+                                val event = awaitPointerEvent(PointerEventPass.Final)
+                            } while (event.changes.any { it.pressed })
+                            touching = false
+                        }
+                    } finally {
+                        touching = false
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectTransformGestures { previousCentroid, pan, zoom, _ ->
+                        camera = camera.move(previousCentroid, pan, zoom, size)
                     }
                 }
                 .pointerInput(Unit) {
@@ -244,15 +297,18 @@ internal fun RouteMap(
                             val viewport = Size(size.width.toFloat(), size.height.toFloat())
                             val hit =
                                 visibleMarkers
-                                    .minByOrNull {
-                                        (camera.offset(it.centre, viewport) - tapped)
-                                            .getDistanceSquared()
+                                    .asSequence()
+                                    .map { label ->
+                                        label to
+                                            (camera.offset(label.position, viewport) - tapped)
+                                                .getDistance()
                                     }
-                                    ?.takeIf {
-                                        (camera.offset(it.centre, viewport) - tapped)
-                                            .getDistance() <=
-                                            (if (it.count == 1) 11.dp else 18.dp).toPx()
+                                    .filter { (label, distance) ->
+                                        distance <= (label.marker.radiusDp + 6).dp.toPx()
                                     }
+                                    .minByOrNull { it.second }
+                                    ?.first
+                                    ?.marker
                             when {
                                 hit == null -> pick(camera.coordinate(tapped, viewport))
                                 hit.count == 1 -> selectStation(checkNotNull(hit.single))
@@ -274,10 +330,19 @@ internal fun RouteMap(
             val detailLayer =
                 layer?.takeIf {
                     key != null &&
-                        it.key.detail == key.detail &&
-                        it.key.bounds.contains(camera.centre)
+                        it.key.bounds.east >= view.west &&
+                        it.key.bounds.west <= view.east &&
+                        it.key.bounds.north >= view.south &&
+                        it.key.bounds.south <= view.north
                 }
-            if (detailLayer == null)
+            val covered =
+                detailLayer?.key?.bounds?.let {
+                    it.west <= view.west &&
+                        it.east >= view.east &&
+                        it.south <= view.south &&
+                        it.north >= view.north
+                } == true
+            if (!covered)
                 overviewImage?.let { image ->
                     val corner =
                         camera.offset(GeoPoint(regionalBounds.west, regionalBounds.north), size)
@@ -294,26 +359,34 @@ internal fun RouteMap(
                     )
                 }
             detailLayer?.let {
-                drawRect(if (dark) Color(0xFF202B26) else Color(0xFFE9EFE4))
-                it.render(
-                    this,
-                    camera.offset(it.key.centre, size),
-                    (size.width / camera.widthMetres).toFloat(),
-                    dark,
-                )
+                val bounds = it.key.bounds
+                val nw = camera.offset(GeoPoint(bounds.west, bounds.north), size)
+                val se = camera.offset(GeoPoint(bounds.east, bounds.south), size)
+                clipRect(nw.x, nw.y, se.x, se.y) {
+                    drawRect(if (dark) Color(0xFF202B26) else Color(0xFFE9EFE4))
+                    it.render(
+                        this,
+                        camera.offset(it.key.centre, size),
+                        (size.width / camera.widthMetres).toFloat(),
+                        dark,
+                    )
+                }
             }
             val protected =
                 listOf(camera.offset(origin.point, size), camera.offset(destination.point, size))
             drawLabels(detailLayer?.labels.orEmpty(), camera, view, protected, dark)
-            for (marker in markers) {
-                val pos = camera.offset(marker.centre, size)
-                val radius =
-                    when {
-                        marker.count == 1 -> 4.dp
-                        marker.count < 100 -> 9.dp
-                        marker.count < 1000 -> 12.dp
-                        else -> 15.dp
-                    }.toPx()
+            for ((marker, position) in markers) {
+                if (position != marker.centre)
+                    drawLine(
+                        rideColor(marker.city),
+                        camera.offset(marker.centre, size),
+                        camera.offset(position, size),
+                        1.dp.toPx(),
+                    )
+            }
+            for ((marker, position) in markers) {
+                val pos = camera.offset(position, size)
+                val radius = marker.radiusDp.dp.toPx()
                 drawCircle(Color.White, radius + 1.dp.toPx(), pos)
                 drawCircle(rideColor(marker.city), radius, pos)
                 if (marker.count > 1)
@@ -424,8 +497,8 @@ internal fun RouteMap(
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 27.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            MapButton("+", "放大地图") { camera = camera.move(Offset.Zero, 1.5f, viewSize.width) }
-            MapButton("−", "缩小地图") { camera = camera.move(Offset.Zero, 1 / 1.5f, viewSize.width) }
+            MapButton("+", "放大地图") { camera = camera.zoomBy(1.5f, viewSize) }
+            MapButton("−", "缩小地图") { camera = camera.zoomBy(1 / 1.5f, viewSize) }
             Spacer(Modifier.height(1.dp))
             MapButton("全", "查看全部还车点") { camera = Camera.fit(stations.bounds, viewSize) }
             if (route != null)

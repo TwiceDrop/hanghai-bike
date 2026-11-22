@@ -93,9 +93,17 @@ class MultimodalTest {
             fare("武林广场", end),
             network.tripFares(network.stations[index("武林广场")], to).last(),
         )
-        assertSame(base, network.planFare(base, 0, planner, catalog))
-        val options = fares.drop(1).map { network.planFare(base, it, planner, catalog) }
+        val farePlanner = network.FarePlanner(base, planner, catalog, fares)
+        assertSame(base, farePlanner.plan(0))
+        val options = fares.drop(1).map { farePlanner.plan(it) }
         assertEquals(fares.drop(1), options.map { it.fare })
+        val ranked = recommendations(options + base)
+        assertEquals(9, ranked.getValue(RoutePriority.Fastest).fare)
+        assertEquals(0, ranked.getValue(RoutePriority.Cheapest).fare)
+        assertEquals(6, ranked.getValue(RoutePriority.Balanced).fare)
+        assertTrue(recommendations(listOf(base)).values.all { it === base })
+        val dominated = base.copy(fare = 2)
+        assertTrue(recommendations(listOf(base, dominated)).values.all { it === base })
         assertTrue(options.any { it.fare < 9 })
         assertTrue(options.any { it.fare == 9 && it.legs.sumOf { l -> l.train?.stops ?: 0 } == 11 })
         for (j in options) {

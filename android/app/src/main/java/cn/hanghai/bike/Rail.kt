@@ -113,7 +113,11 @@ internal class RailNetwork(assets: AssetManager) {
             .toList()
             .asReversed()
 
-    private fun candidates(origin: Place, destination: Place, price: Int): List<Option> {
+    private fun candidates(
+        origin: Place,
+        destination: Place,
+        prices: Set<Int>,
+    ): Map<Int, List<Option>> {
         fun access(p: Place, s: Place): Int {
             val metres = p.point.distanceTo(s.point)
             return (minOf(metres * 1.25 / 75, 4 + metres * 1.28 / BIKE_METRES_PER_MINUTE) * 60)
@@ -121,22 +125,24 @@ internal class RailNetwork(assets: AssetManager) {
         }
         val entry = stations.map { access(origin, it) }
         val exit = stations.map { access(destination, it) }
-        val best = mutableListOf<Option>()
+        val byPrice = mutableMapOf<Int, MutableList<Option>>()
         for (from in stations.indices) {
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
             val tree = tree(from)
             for (to in stations.indices) {
-                if (fare(from, to) != price) continue
+                val price = fare(from, to)
+                if (price !in prices || price == 0) continue
                 val rail = tree.cost[tree.best[to]]
                 if (rail == Int.MAX_VALUE) continue
                 val seconds = entry[from] + exit[to] + rail + 420
+                val best = byPrice.getOrPut(price) { mutableListOf() }
                 if (best.size == 2 && seconds >= best.last().seconds) continue
                 best.add(Option(from, to, price, seconds))
                 best.sortBy { it.seconds }
                 if (best.size > 2) best.removeAt(2)
             }
         }
-        return best
+        return byPrice
     }
 
     private fun legs(from: Int, to: Int): List<JourneyLeg> {
@@ -181,32 +187,42 @@ internal class RailNetwork(assets: AssetManager) {
         return result
     }
 
-    fun planFare(base: Journey, price: Int, planner: JourneyPlanner, catalog: Catalog): Journey {
-        if (price == 0) return base
-        val before = mutableMapOf<Int, List<JourneyLeg>>()
-        val after = mutableMapOf<Int, List<JourneyLeg>>()
-        val choices =
-            candidates(base.origin, base.destination, price).map { opt ->
-                val first =
-                    before.getOrPut(opt.from) {
-                        planner.railAccess(base.origin, stations[opt.from])
-                    }
-                val last =
-                    after.getOrPut(opt.to) {
-                        planner.railAccess(stations[opt.to], base.destination)
-                    }
-                val route = first + legs(opt.from, opt.to) + last
-                val lastBike = route.lastOrNull { it.mode == TravelMode.Ride }?.to?.stationId
-                Journey(
-                    base.origin,
-                    base.destination,
-                    catalog.byId[lastBike] ?: base.returnStation,
-                    route,
-                    opt.fare,
-                )
-            }
-        return choices.minWithOrNull(compareBy({ it.hasEstimates }, { it.minutes }))
-            ?: error("当前行程没有 ${price} 元的轨道方案")
+    /** One journey shares the station-pair scan and its bike/walk connections across fare tiers. */
+    inner class FarePlanner(
+        private val base: Journey,
+        private val planner: JourneyPlanner,
+        private val catalog: Catalog,
+        prices: List<Int>,
+    ) {
+        private val options by lazy { candidates(base.origin, base.destination, prices.toSet()) }
+        private val before = mutableMapOf<Int, List<JourneyLeg>>()
+        private val after = mutableMapOf<Int, List<JourneyLeg>>()
+
+        fun plan(price: Int): Journey {
+            if (price == 0) return base
+            val choices =
+                options[price].orEmpty().map { opt ->
+                    val first =
+                        before.getOrPut(opt.from) {
+                            planner.railAccess(base.origin, stations[opt.from])
+                        }
+                    val last =
+                        after.getOrPut(opt.to) {
+                            planner.railAccess(stations[opt.to], base.destination)
+                        }
+                    val route = first + legs(opt.from, opt.to) + last
+                    val lastBike = route.lastOrNull { it.mode == TravelMode.Ride }?.to?.stationId
+                    Journey(
+                        base.origin,
+                        base.destination,
+                        catalog.byId[lastBike] ?: base.returnStation,
+                        route,
+                        opt.fare,
+                    )
+                }
+            return choices.minWithOrNull(compareBy({ it.hasEstimates }, { it.minutes }))
+                ?: error("当前行程没有 ${price} 元的轨道方案")
+        }
     }
 }
 

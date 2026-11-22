@@ -76,21 +76,55 @@ class OfflineJourneyTest {
     fun overviewCountsEveryActiveStationAndSkipsStreetQueries() {
         val catalog = Catalog.load(context.assets)
         val overview = StationOverview(catalog.stations)
-        val markers = overview.visible(overview.bounds, 16_000.0)
-        assertEquals(catalog.stations.count { !it.inactive }, markers.sumOf { it.count })
-        assertTrue("Full extent drew ${markers.size} markers", markers.size < 100)
-        assertNull(LayerKey.forStreetView(markers.first().centre, 120_000.0, .65))
-        assertNotNull(LayerKey.forStreetView(markers.first().centre, 1000.0, .65))
-        val display = overview.markers(overview.bounds, 450.0)
-        assertEquals(overview.active.size, display.sumOf { it.count })
-        for ((i, marker) in display.withIndex()) {
-            for (other in display.drop(i + 1)) assertTrue(
-                marker.centre.distanceTo(other.centre) >= 32 * 450.0
-            )
+        val extent = GeoBounds(118.0, 28.0, 122.0, 32.0)
+        val activeIds = overview.active.map(Station::id).toSet()
+        for (scale in listOf(0.25, 16.0, 128.0, 450.0, 960.0, 2100.0)) {
+            val level = overview.level(StationOverview.band(scale))
+            val labels = level.visible(extent)
+            val members =
+                labels.flatMap { label ->
+                    val m = label.marker
+                    val stations = m.stations()
+                    assertEquals(m.count, stations.size)
+                    assertTrue(stations.all { it.city == m.city })
+                    stations.map(Station::id)
+                }
+            assertEquals(activeIds, members.toSet())
+            assertEquals(activeIds.size, members.size)
+            assertEquals(6846, labels.filter { it.marker.city == "杭州" }.sumOf { it.marker.count })
+            assertEquals(1100, labels.filter { it.marker.city == "海宁" }.sumOf { it.marker.count })
+            if (scale == 450.0) {
+                assertTrue(labels.size in 3..99)
+                val pan = GeoBounds(120.1, 30.2, 120.6, 30.5)
+                assertEquals(labels.filter { pan.contains(it.position) }, level.visible(pan))
+            }
+            if (scale >= 960) assertEquals(2, labels.size)
+            if (scale >= 128)
+                for ((i, label) in labels.withIndex()) {
+                    for (other in labels.drop(i + 1)) assertTrue(
+                        label.position.distanceTo(other.position) + 0.01 >=
+                            (label.marker.radiusDp + other.marker.radiusDp + 2) * scale
+                    )
+                }
         }
-        val allIds = overview.visible(overview.bounds, 0.0).flatMap { it.members }.map { it.id }
-        assertEquals(overview.active.map(Station::id).toSet(), allIds.toSet())
-        assertEquals(overview.active.size, allIds.size)
+        assertNull(LayerKey.forStreetView(catalog.stations.first().point, 120_000.0, .65))
+        assertNotNull(LayerKey.forStreetView(catalog.stations.first().point, 1000.0, .65))
+    }
+
+    @Test
+    fun pinchKeepsThePointUnderTheMovingFingers() {
+        val size = androidx.compose.ui.unit.IntSize(720, 392)
+        val viewport = androidx.compose.ui.geometry.Size(720f, 392f)
+        val focus = androidx.compose.ui.geometry.Offset(540f, 74f)
+        val pan = androidx.compose.ui.geometry.Offset(13f, -9f)
+        val current = Camera(GeoPoint(120.24, 30.26), 30_000.0)
+        val ground = current.coordinate(focus, viewport)
+        for (zoom in listOf(1f, 1.65f, .7f, 1000f)) {
+            val next = current.move(focus, pan, zoom, size)
+            val after = next.offset(ground, viewport)
+            assertEquals((focus + pan).x.toDouble(), after.x.toDouble(), 0.02)
+            assertEquals((focus + pan).y.toDouble(), after.y.toDouble(), 0.02)
+        }
     }
 
     @Test

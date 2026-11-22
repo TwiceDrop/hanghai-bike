@@ -291,7 +291,16 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     var selectedFare by rememberSaveable(origin, destination) { mutableStateOf(0) }
     val plans =
         remember(origin, destination) { androidx.compose.runtime.mutableStateMapOf<Int, Journey>() }
-    val plan = plans[selectedFare]
+    val plan = if (requested) plans[selectedFare] else null
+    var ranked by
+        remember(origin, destination) { mutableStateOf(emptyMap<RoutePriority, Journey>()) }
+    var priority by rememberSaveable(origin, destination) { mutableStateOf<RoutePriority?>(null) }
+    var retry by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val failedFares =
+        remember(origin, destination) { androidx.compose.runtime.mutableStateMapOf<Int, String>() }
+    var loadError by remember(origin, destination) { mutableStateOf<String?>(null) }
+    val error = loadError ?: if (requested) failedFares[selectedFare] else null
+    val working = requested && plan == null && error == null
     var prices by remember(origin, destination) { mutableStateOf(listOf(0)) }
     var importText by rememberSaveable { mutableStateOf("") }
     var sharedPending by rememberSaveable { mutableStateOf<String?>(null) }
@@ -301,8 +310,6 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             consumed()
         }
     }
-    var error by remember { mutableStateOf<String?>(null) }
-    var working by remember { mutableStateOf(false) }
     var choosing by rememberSaveable { mutableStateOf<Endpoint?>(null) }
     var picking by rememberSaveable { mutableStateOf<Endpoint?>(null) }
     var showingSources by remember { mutableStateOf(false) }
@@ -322,8 +329,6 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         if (endpoint == Endpoint.Origin) origin = place else destination = place
         requested = false
         importText = ""
-        working = false
-        error = null
         choosing = null
         picking = null
         peek = null
@@ -343,44 +348,62 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         tapped = null
     }
     LaunchedEffect(picking) { if (picking != null) scroll.animateScrollTo(0) }
-    LaunchedEffect(origin, destination) {
-        val start = origin
-        val end = destination
-        prices = withContext(Dispatchers.Default) { data.railway.tripFares(start, end) }
+    fun selectFare(amount: Int, source: RoutePriority? = null) {
+        selectedFare = amount
+        priority = source
+        openAfterPlanning = false
+        launchError = null
+        requested = true
+        if (loadError != null || amount in failedFares) retry++
     }
-    LaunchedEffect(origin, destination, requested, selectedFare) {
-        if (!requested) return@LaunchedEffect
+
+    LaunchedEffect(origin, destination, retry) {
         val start = origin
         val end = destination
-        val amount = selectedFare
-        working = plans[amount] == null
-        error = null
+        loadError = null
+        failedFares.clear()
         try {
+            val fares = withContext(Dispatchers.Default) { data.railway.tripFares(start, end) }
+            prices = fares
             val base =
                 plans[0]
                     ?: kotlinx.coroutines
                         .runInterruptible(Dispatchers.Default) { data.planner.plan(start, end) }
                         .also { plans[0] = it }
-            val result =
-                plans[amount]
-                    ?: kotlinx.coroutines
-                        .runInterruptible(Dispatchers.Default) {
-                            data.railway.planFare(base, amount, data.planner, data.catalog)
+            val planner = data.railway.FarePlanner(base, data.planner, data.catalog, fares)
+            val pending = fares.filterNot(plans::containsKey).toMutableList()
+            while (pending.isNotEmpty()) {
+                val amount = selectedFare.takeIf { it in pending } ?: pending.last()
+                pending.remove(amount)
+                try {
+                    plans[amount] =
+                        kotlinx.coroutines.runInterruptible(Dispatchers.Default) {
+                            planner.plan(amount)
                         }
-                        .also { plans[amount] = it }
-            if (openAfterPlanning) {
-                openAfterPlanning = false
-                if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
-                    result.legs.firstOrNull { it.mode == TravelMode.Ride }?.let(::openRide)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: IllegalStateException) {
+                    failedFares[amount] = e.message ?: "这一档路线暂时无法计算，请重试"
+                }
             }
+            ranked = recommendations(plans.values)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = if (e is IllegalStateException) e.message else "离线路线读取失败，请重试"
-            openAfterPlanning = false
-            requested = false
+            loadError = "离线路线读取失败，点规划按钮可重试"
+            ranked = recommendations(plans.values)
         }
-        working = false
+    }
+    LaunchedEffect(plan, openAfterPlanning, error) {
+        if (!openAfterPlanning) return@LaunchedEffect
+        if (error != null) {
+            openAfterPlanning = false
+            return@LaunchedEffect
+        }
+        val result = plan ?: return@LaunchedEffect
+        openAfterPlanning = false
+        if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+            result.legs.firstOrNull { it.mode == TravelMode.Ride }?.let(::openRide)
     }
     BoxWithConstraints(
         Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
@@ -394,6 +417,11 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                 Modifier.weight(1f).verticalScroll(scroll).padding(bottom = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (picking == null)
+                    RecommendedRoutes(ranked, plans[0], priority, error = loadError) { kind, route
+                        ->
+                        selectFare(route.fare, kind)
+                    }
                 RouteMap(
                     data.map,
                     data.stationOverview,
@@ -425,30 +453,21 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                         origin = destination
                         destination = old
                         requested = false
-                        working = false
-                        error = null
                         openAfterPlanning = false
                         launchError = null
                     },
                     onPlan = {
                         val current = plan
                         if (current == null) {
+                            selectFare(selectedFare)
                             openAfterPlanning = selectedFare == 0
-                            requested = true
                         } else {
                             current.legs.firstOrNull { it.mode == TravelMode.Ride }?.let(::openRide)
                         }
                     },
                     prices = prices,
                     selectedFare = selectedFare,
-                    onFare = { amount ->
-                        openAfterPlanning = false
-                        launchError = null
-                        error = null
-                        selectedFare = amount
-                        working = plans[amount] == null
-                        requested = true
-                    },
+                    onFare = { selectFare(it) },
                     baseline = plans[0],
                     journey = plan,
                 )
@@ -564,6 +583,61 @@ private fun HomeHeader(info: () -> Unit) {
 }
 
 @Composable
+private fun RecommendedRoutes(
+    ranked: Map<RoutePriority, Journey>,
+    base: Journey?,
+    selected: RoutePriority?,
+    error: String?,
+    select: (RoutePriority, Journey) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (kind in RoutePriority.entries) {
+                val route = ranked[kind] ?: base?.takeIf { kind == RoutePriority.Cheapest }
+                val active = selected == kind
+                Surface(
+                    onClick = { route?.let { select(kind, it) } },
+                    enabled = route != null,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (active) colors.primaryContainer else colors.surface,
+                    contentColor = if (active) colors.onPrimaryContainer else colors.onSurface,
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 7.dp)) {
+                        Text(
+                            kind.title,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            route?.let { "轨道票 ${it.fare} 元" }
+                                ?: if (error == null) "计算中…" else "暂不可用",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text(
+                            route
+                                ?.let {
+                                    (if (it.hasEstimates) "粗估 " else "约 ") + "${it.minutes} 分钟"
+                                }
+                                .orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+        }
+        val same =
+            ranked.keys.groupBy { ranked.getValue(it).fare }.values.firstOrNull { it.size > 1 }
+        if (same != null)
+            Text(
+                same.joinToString("、") { it.title } + "对应同一路线",
+                style = MaterialTheme.typography.labelSmall,
+            )
+    }
+}
+
+@Composable
 private fun TripPicker(
     origin: Place,
     destination: Place,
@@ -618,7 +692,9 @@ private fun TripPicker(
                 val modes =
                     if (journey.fare == 0) "不坐轨道"
                     else "乘轨道 ${journey.legs.sumOf { it.train?.stops ?: 0 }} 站"
-                val duration = if (journey.hasEstimates) "接驳时间待确认" else "全程约 ${journey.minutes} 分钟"
+                val duration =
+                    if (journey.hasEstimates) "全程粗估 ${journey.minutes} 分钟"
+                    else "全程约 ${journey.minutes} 分钟"
                 val difference =
                     if (
                         journey.fare > 0 &&
@@ -682,6 +758,15 @@ private fun FareTabs(
         var viewportWidth by remember { androidx.compose.runtime.mutableIntStateOf(0) }
         val minWidth = with(density) { 34.sp.toDp() + 12.dp }.coerceAtLeast(48.dp)
         val width = (with(density) { viewportWidth.toDp() } / prices.size).coerceAtLeast(minWidth)
+        LaunchedEffect(selected, viewportWidth, prices) {
+            val index = prices.indexOf(selected)
+            if (index < 0 || viewportWidth == 0) return@LaunchedEffect
+            val itemWidth = with(density) { width.roundToPx() }
+            val left = index * itemWidth
+            val target =
+                scroll.value.coerceIn((left + itemWidth - viewportWidth).coerceAtMost(left), left)
+            if (target != scroll.value) scroll.scrollTo(target.coerceAtLeast(0))
+        }
         Row(
             Modifier.fillMaxWidth()
                 .padding(3.dp)
@@ -792,7 +877,7 @@ private fun RouteCard(plan: Journey, openRide: (JourneyLeg) -> Unit) {
                     Text(
                         when {
                             plan.legs.isEmpty() -> "起终点重合"
-                            plan.hasEstimates -> title
+                            plan.hasEstimates -> "$title · 粗估 ${plan.minutes} 分钟"
                             else -> "$title · 约 ${plan.minutes} 分钟"
                         },
                         style = MaterialTheme.typography.titleLarge,
@@ -810,7 +895,7 @@ private fun RouteCard(plan: Journey, openRide: (JourneyLeg) -> Unit) {
                         )
                     }
                     if (plan.fare > 0) Text("普通成人单程票 · 含约 7 分钟进出站及候车，每次换乘另计约 4 分钟。")
-                    if (plan.hasEstimates) Text("部分路段仅有直线距离，实际里程以导航为准。")
+                    if (plan.hasEstimates) Text("部分接驳仅有直线距离，全程用时为粗估。")
                     else if (plan.fare > 0)
                         Text(
                             "接驳步行约 ${plan.walkMetres.toInt()} 米 · 骑行 ${formatDistance(plan.legs.filter { it.mode == TravelMode.Ride }.sumOf { it.path.metres })}"

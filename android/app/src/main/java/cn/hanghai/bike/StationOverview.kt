@@ -1,25 +1,33 @@
 package cn.hanghai.bike
 
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.log2
 import kotlin.math.max
+import kotlin.math.pow
 
 /**
- * A sparse quadtree, built once with the catalog. Each active station belongs to exactly one leaf.
+ * Pure-city quadtrees. Groups and their label positions are defined for the whole map at each
+ * scale.
  */
 internal class StationOverview(stations: List<Station>) {
     val active = stations.filterNot(Station::inactive)
     val bounds = GeoBounds.enclosing(active.map(Station::point))
     val hangzhou = active.count { it.city == "杭州" }
-    private val root = Tile(bounds, active)
+    private val roots =
+        active.groupBy(Station::city).map { (_, group) ->
+            Tile(GeoBounds.enclosing(group.map(Station::point)), group)
+        }
 
     class Tile(val bounds: GeoBounds, stations: List<Station>) {
         val count = stations.size
+        val city = stations.first().city
         val centre =
             GeoPoint(
                 stations.sumOf { it.point.lon } / count,
                 stations.sumOf { it.point.lat } / count,
             )
-        val hangzhouCount = stations.count { it.city == "杭州" }
-        val span =
+        private val span =
             max(
                 (bounds.east - bounds.west) * METRES_PER_LON,
                 (bounds.north - bounds.south) * METRES_PER_LAT,
@@ -57,31 +65,18 @@ internal class StationOverview(stations: List<Station>) {
             }
         }
 
-        fun collect(view: GeoBounds, maxSpan: Double, result: MutableList<Tile>) {
-            if (
-                bounds.east < view.west ||
-                    bounds.west > view.east ||
-                    bounds.north < view.south ||
-                    bounds.south > view.north
-            )
-                return
-            if (children.isEmpty() || (span <= maxSpan && view.contains(centre))) {
-                if (view.contains(centre)) result.add(this)
-            } else {
-                for (child in children) child.collect(view, maxSpan, result)
-            }
+        fun collect(maxSpan: Double, result: MutableList<Tile>) {
+            if (children.isEmpty() || span <= maxSpan) result.add(this)
+            else children.forEach { it.collect(maxSpan, result) }
         }
     }
 
     class Marker(first: Tile) {
         val centre = first.centre
+        val city = first.city
         private val tiles = mutableListOf(first)
         var count = first.count
             private set
-
-        private var hangzhouCount = first.hangzhouCount
-        val city
-            get() = if (hangzhouCount * 2 >= count) "杭州" else "海宁"
 
         val single
             get() = if (count == 1) tiles.first().members.single() else null
@@ -89,10 +84,19 @@ internal class StationOverview(stations: List<Station>) {
         val terminal
             get() = tiles.size == 1 && tiles.first().children.isEmpty()
 
+        val radiusDp
+            get() =
+                when {
+                    count == 1 -> 4
+                    count < 100 -> 9
+                    count < 1000 -> 12
+                    else -> 15
+                }
+
         fun add(tile: Tile) {
+            require(tile.city == city)
             tiles.add(tile)
             count += tile.count
-            hangzhouCount += tile.hangzhouCount
         }
 
         fun stations(): List<Station> = buildList {
@@ -104,25 +108,119 @@ internal class StationOverview(stations: List<Station>) {
         }
     }
 
-    fun markers(view: GeoBounds, metresPerDp: Double): List<Marker> {
-        val groups = mutableListOf<Marker>()
-        // Anchor to the densest tile. Adjacent tiles' centroids can otherwise lie on top of each
-        // other.
-        val separation = 32 * metresPerDp
-        val distanceSquared = separation * separation
-        for (tile in visible(view, 56 * metresPerDp).sortedByDescending { it.count }) {
-            val previous =
-                groups.firstOrNull {
-                    val x = (it.centre.lon - tile.centre.lon) * METRES_PER_LON
-                    val y = (it.centre.lat - tile.centre.lat) * METRES_PER_LAT
-                    x * x + y * y < distanceSquared
+    data class Label(val marker: Marker, val position: GeoPoint)
+
+    class Level(labels: List<Label>) {
+        private val sorted = labels.sortedBy { it.position.lon }
+
+        fun visible(view: GeoBounds): List<Label> {
+            var low = 0
+            var high = sorted.size
+            while (low < high) {
+                val mid = (low + high) ushr 1
+                if (sorted[mid].position.lon < view.west) low = mid + 1 else high = mid
+            }
+            return buildList {
+                var i = low
+                while (i < sorted.size) {
+                    val label = sorted[i++]
+                    if (label.position.lon > view.east) break
+                    if (label.position.lat in view.south..view.north) add(label)
                 }
-            if (previous == null) groups.add(Marker(tile)) else previous.add(tile)
+            }
         }
-        return groups
     }
 
-    fun visible(view: GeoBounds, maxSpan: Double): List<Tile> = buildList {
-        root.collect(view, maxSpan, this)
+    private class Grid<T>(private val step: Double) {
+        private val cells = HashMap<Long, MutableList<T>>()
+
+        private fun x(point: GeoPoint) = floor(point.lon * METRES_PER_LON / step).toInt()
+
+        private fun y(point: GeoPoint) = floor(point.lat * METRES_PER_LAT / step).toInt()
+
+        private fun key(x: Int, y: Int) = (x.toLong() shl 32) xor (y.toLong() and 0xffffffffL)
+
+        fun add(point: GeoPoint, value: T) {
+            cells.getOrPut(key(x(point), y(point))) { mutableListOf() }.add(value)
+        }
+
+        fun near(point: GeoPoint, matches: (T) -> Boolean): T? {
+            val x = x(point)
+            val y = y(point)
+            for (i in x - 1..x + 1) for (j in y - 1..y + 1) {
+                cells[key(i, j)]?.firstOrNull(matches)?.let {
+                    return it
+                }
+            }
+            return null
+        }
+    }
+
+    // A scale band spans half a power of two. Cache built layers, not camera positions.
+    private val levels = mutableMapOf<Int, Level>()
+    val initialLevel = level(band(1024.0))
+
+    @Synchronized
+    fun level(band: Int): Level =
+        levels.getOrPut(band) {
+            val scale = 2.0.pow(band / 2.0)
+            val step = 32 * scale
+            val groups = mutableListOf<Marker>()
+            for (root in roots) {
+                val index = Grid<Marker>(step)
+                val tiles = buildList {
+                    root.collect(if (scale >= 1024) Double.MAX_VALUE else 36 * scale, this)
+                }
+                for (tile in tiles.sortedByDescending { it.count }) {
+                    val existing =
+                        index.near(tile.centre) { it.centre.distanceTo(tile.centre) < step }
+                    if (existing != null) existing.add(tile)
+                    else {
+                        val group = Marker(tile)
+                        index.add(group.centre, group)
+                        groups.add(group)
+                    }
+                }
+            }
+            // At city boundaries two independently counted labels can share the same map location.
+            // Give the obscured label the nearest available slot and keep its true tap/zoom anchor.
+            val placed = Grid<Label>(step)
+            Level(
+                groups
+                    .sortedByDescending { it.count }
+                    .map { group ->
+                        val anchor = group.centre
+                        fun free(p: GeoPoint) =
+                            placed.near(p) {
+                                it.position.distanceTo(p) <
+                                    (it.marker.radiusDp + group.radiusDp + 2) * scale
+                            } == null
+                        var position = anchor
+                        if (!free(anchor)) {
+                            val side = if (group.city == "杭州") -1 else 1
+                            var offset = 4 * scale
+                            while (true) {
+                                val east =
+                                    anchor.copy(lon = anchor.lon + side * offset / METRES_PER_LON)
+                                val west =
+                                    anchor.copy(lon = anchor.lon - side * offset / METRES_PER_LON)
+                                if (free(east)) {
+                                    position = east
+                                    break
+                                }
+                                if (free(west)) {
+                                    position = west
+                                    break
+                                }
+                                offset += 4 * scale
+                            }
+                        }
+                        Label(group, position).also { placed.add(position, it) }
+                    }
+            )
+        }
+
+    companion object {
+        fun band(metresPerDp: Double) = ceil(2 * log2(metresPerDp.coerceIn(0.125, 16384.0))).toInt()
     }
 }
