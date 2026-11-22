@@ -11,7 +11,6 @@ import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -39,8 +38,8 @@ class AmapHandoffTest {
                 ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()
             }
             ui.onNodeWithText(label).performClick()
-            val uri = outgoing.poll(180, TimeUnit.SECONDS)?.data
-            assertNotNull("No direct AMap handoff after planning", uri)
+            ui.waitUntil(timeoutMillis = 180_000) { outgoing.isNotEmpty() }
+            val uri = outgoing.remove().data
             assertEquals("保健路南", uri!!.getQueryParameter("sname"))
             assertEquals("南大街南", uri.getQueryParameter("dname"))
             assertEquals("3", uri.getQueryParameter("t"))
