@@ -193,7 +193,11 @@ internal fun RouteMap(
     val band = if (touching || viewSize.width == 0) null else StationOverview.band(metresPerDp)
     var level by remember(stations) { mutableStateOf(stations.initialLevel) }
     LaunchedEffect(stations, band) {
-        if (band != null) level = withContext(Dispatchers.Default) { stations.level(band) }
+        if (band != null)
+            level =
+                withContext(Dispatchers.Default) {
+                    measureHome(HomeWork.Clusters) { stations.level(band) }
+                }
     }
     val markers =
         remember(level, camera, viewSize, density) {
@@ -202,14 +206,16 @@ internal fun RouteMap(
                 val view = camera.bounds(sizePx)
                 val lonPad = 18 * metresPerDp / METRES_PER_LON
                 val latPad = 18 * metresPerDp / METRES_PER_LAT
-                level.visible(
-                    GeoBounds(
-                        view.west - lonPad,
-                        view.south - latPad,
-                        view.east + lonPad,
-                        view.north + latPad,
+                measureHome(HomeWork.Visible) {
+                    level.visible(
+                        GeoBounds(
+                            view.west - lonPad,
+                            view.south - latPad,
+                            view.east + lonPad,
+                            view.north + latPad,
+                        )
                     )
-                )
+                }
             }
         }
     val visibleMarkers by rememberUpdatedState(markers)
@@ -233,7 +239,10 @@ internal fun RouteMap(
             if (key == null) value = null
             else {
                 delay(120)
-                value = runInterruptible(Dispatchers.Default) { MapLayer.load(store, key) }
+                value =
+                    runInterruptible(Dispatchers.Default) {
+                        measureHome(HomeWork.Layer) { MapLayer.load(store, key) }
+                    }
             }
         }
     if (coincident.isNotEmpty()) {
@@ -277,9 +286,15 @@ internal fun RouteMap(
                                 pass = PointerEventPass.Initial,
                             )
                             touching = true
-                            do {
-                                val event = awaitPointerEvent(PointerEventPass.Final)
-                            } while (event.changes.any { it.pressed })
+                            val trace = HomePerformance.timeline
+                            val gesture = trace?.begin(HomeWork.Gesture)
+                            try {
+                                do {
+                                    val event = awaitPointerEvent(PointerEventPass.Final)
+                                } while (event.changes.any { it.pressed })
+                            } finally {
+                                if (gesture != null) trace.end(gesture)
+                            }
                             touching = false
                         }
                     } finally {
@@ -325,145 +340,168 @@ internal fun RouteMap(
                     )
                 }
         ) {
-            drawRect(if (dark) Color(0xFF202B26) else Color(0xFFE9EFE4))
-            val view = camera.bounds(size)
-            val detailLayer =
-                layer?.takeIf {
-                    key != null &&
-                        it.key.bounds.east >= view.west &&
-                        it.key.bounds.west <= view.east &&
-                        it.key.bounds.north >= view.south &&
-                        it.key.bounds.south <= view.north
-                }
-            val covered =
-                detailLayer?.key?.bounds?.let {
-                    it.west <= view.west &&
-                        it.east >= view.east &&
-                        it.south <= view.south &&
-                        it.north >= view.north
-                } == true
-            if (!covered)
-                overviewImage?.let { image ->
-                    val corner =
-                        camera.offset(GeoPoint(regionalBounds.west, regionalBounds.north), size)
-                    val other =
-                        camera.offset(GeoPoint(regionalBounds.east, regionalBounds.south), size)
-                    drawImage(
-                        image,
-                        dstOffset = IntOffset(corner.x.roundToInt(), corner.y.roundToInt()),
-                        dstSize =
-                            IntSize(
-                                (other.x - corner.x).roundToInt().coerceAtLeast(1),
-                                (other.y - corner.y).roundToInt().coerceAtLeast(1),
-                            ),
-                    )
-                }
-            detailLayer?.let {
-                val bounds = it.key.bounds
-                val nw = camera.offset(GeoPoint(bounds.west, bounds.north), size)
-                val se = camera.offset(GeoPoint(bounds.east, bounds.south), size)
-                clipRect(nw.x, nw.y, se.x, se.y) {
-                    drawRect(if (dark) Color(0xFF202B26) else Color(0xFFE9EFE4))
-                    it.render(
-                        this,
-                        camera.offset(it.key.centre, size),
-                        (size.width / camera.widthMetres).toFloat(),
-                        dark,
-                    )
-                }
-            }
-            val protected =
-                listOf(camera.offset(origin.point, size), camera.offset(destination.point, size))
-            drawLabels(detailLayer?.labels.orEmpty(), camera, view, protected, dark)
-            for ((marker, position) in markers) {
-                if (position != marker.centre)
-                    drawLine(
-                        rideColor(marker.city),
-                        camera.offset(marker.centre, size),
-                        camera.offset(position, size),
-                        1.dp.toPx(),
-                    )
-            }
-            for ((marker, position) in markers) {
-                val pos = camera.offset(position, size)
-                val radius = marker.radiusDp.dp.toPx()
-                drawCircle(Color.White, radius + 1.dp.toPx(), pos)
-                drawCircle(rideColor(marker.city), radius, pos)
-                if (marker.count > 1)
-                    drawContext.canvas.nativeCanvas.drawText(
-                        marker.count.toString(),
-                        pos.x,
-                        pos.y - (countPaint.ascent() + countPaint.descent()) / 2,
-                        countPaint,
-                    )
-            }
-            for (line in lines) {
-                val leg = line.leg
-                val displayPath = if (key == null) line.regionalPath else line.path
-                val walking = leg.mode == TravelMode.Walk || leg.mode == TravelMode.Transfer
-                val centre = camera.offset(leg.from.point, size)
-                val scale = (size.width / camera.widthMetres).toFloat()
-                withTransform({
-                    translate(centre.x, centre.y)
-                    scale(scale, scale, Offset.Zero)
-                }) {
-                    val dash =
-                        if (walking || leg.path.straightLine)
-                            PathEffect.dashPathEffect(
-                                floatArrayOf(4.dp.toPx() / scale, 3.dp.toPx() / scale)
-                            )
-                        else null
-                    if (!walking && !leg.path.straightLine)
-                        drawPath(
-                            displayPath,
-                            Color.White,
-                            style =
-                                Stroke(
-                                    7.dp.toPx() / scale,
-                                    cap = StrokeCap.Round,
-                                    join = StrokeJoin.Round,
+            measureHome(HomeWork.MapDraw) {
+                drawRect(if (dark) Color(0xFF202B26) else Color(0xFFE9EFE4))
+                val view = camera.bounds(size)
+                val detailLayer =
+                    layer?.takeIf {
+                        key != null &&
+                            it.key.bounds.east >= view.west &&
+                            it.key.bounds.west <= view.east &&
+                            it.key.bounds.north >= view.south &&
+                            it.key.bounds.south <= view.north
+                    }
+                val covered =
+                    detailLayer?.key?.bounds?.let {
+                        it.west <= view.west &&
+                            it.east >= view.east &&
+                            it.south <= view.south &&
+                            it.north >= view.north
+                    } == true
+                if (!covered)
+                    overviewImage?.let { image ->
+                        val corner =
+                            camera.offset(GeoPoint(regionalBounds.west, regionalBounds.north), size)
+                        val other =
+                            camera.offset(GeoPoint(regionalBounds.east, regionalBounds.south), size)
+                        drawImage(
+                            image,
+                            dstOffset = IntOffset(corner.x.roundToInt(), corner.y.roundToInt()),
+                            dstSize =
+                                IntSize(
+                                    (other.x - corner.x).roundToInt().coerceAtLeast(1),
+                                    (other.y - corner.y).roundToInt().coerceAtLeast(1),
                                 ),
                         )
-                    drawPath(
-                        displayPath,
-                        if (walking) TransferOrange
-                        else if (leg.mode == TravelMode.Rail) Color(0xFF4867AD)
-                        else rideColor(leg.city),
-                        style =
-                            Stroke(
-                                (if (walking) 3.dp else 4.dp).toPx() / scale,
-                                cap = StrokeCap.Round,
-                                join = StrokeJoin.Round,
-                                pathEffect = dash,
-                            ),
-                    )
+                    }
+                detailLayer?.let {
+                    val bounds = it.key.bounds
+                    val nw = camera.offset(GeoPoint(bounds.west, bounds.north), size)
+                    val se = camera.offset(GeoPoint(bounds.east, bounds.south), size)
+                    clipRect(nw.x, nw.y, se.x, se.y) {
+                        drawRect(if (dark) Color(0xFF202B26) else Color(0xFFE9EFE4))
+                        measureHome(HomeWork.Streets) {
+                            it.render(
+                                this,
+                                camera.offset(it.key.centre, size),
+                                (size.width / camera.widthMetres).toFloat(),
+                                dark,
+                            )
+                        }
+                    }
                 }
-                if (leg.renewAfter)
-                    drawPin(camera.offset(leg.to.point, size), TransferOrange, "借", 10f)
-                if (leg.mode == TravelMode.Transfer) drawPin(centre, TransferOrange, "换", 10f)
+                val protected =
+                    listOf(
+                        camera.offset(origin.point, size),
+                        camera.offset(destination.point, size),
+                    )
+                measureHome(HomeWork.Labels) {
+                    drawLabels(detailLayer?.labels.orEmpty(), camera, view, protected, dark)
+                    for ((marker, position) in markers) {
+                        if (position != marker.centre)
+                            drawLine(
+                                rideColor(marker.city),
+                                camera.offset(marker.centre, size),
+                                camera.offset(position, size),
+                                1.dp.toPx(),
+                            )
+                    }
+                    for ((marker, position) in markers) {
+                        val pos = camera.offset(position, size)
+                        val radius = marker.radiusDp.dp.toPx()
+                        drawCircle(Color.White, radius + 1.dp.toPx(), pos)
+                        drawCircle(rideColor(marker.city), radius, pos)
+                        if (marker.count > 1)
+                            drawContext.canvas.nativeCanvas.drawText(
+                                marker.count.toString(),
+                                pos.x,
+                                pos.y - (countPaint.ascent() + countPaint.descent()) / 2,
+                                countPaint,
+                            )
+                    }
+                }
+                if (lines.isNotEmpty())
+                    measureHome(HomeWork.RouteDraw) {
+                        for (line in lines) {
+                            val leg = line.leg
+                            val displayPath = if (key == null) line.regionalPath else line.path
+                            val walking =
+                                leg.mode == TravelMode.Walk || leg.mode == TravelMode.Transfer
+                            val centre = camera.offset(leg.from.point, size)
+                            val scale = (size.width / camera.widthMetres).toFloat()
+                            withTransform({
+                                translate(centre.x, centre.y)
+                                scale(scale, scale, Offset.Zero)
+                            }) {
+                                val dash =
+                                    if (walking || leg.path.straightLine)
+                                        PathEffect.dashPathEffect(
+                                            floatArrayOf(4.dp.toPx() / scale, 3.dp.toPx() / scale)
+                                        )
+                                    else null
+                                if (!walking && !leg.path.straightLine)
+                                    drawPath(
+                                        displayPath,
+                                        Color.White,
+                                        style =
+                                            Stroke(
+                                                7.dp.toPx() / scale,
+                                                cap = StrokeCap.Round,
+                                                join = StrokeJoin.Round,
+                                            ),
+                                    )
+                                drawPath(
+                                    displayPath,
+                                    if (walking) TransferOrange
+                                    else if (leg.mode == TravelMode.Rail) Color(0xFF4867AD)
+                                    else rideColor(leg.city),
+                                    style =
+                                        Stroke(
+                                            (if (walking) 3.dp else 4.dp).toPx() / scale,
+                                            cap = StrokeCap.Round,
+                                            join = StrokeJoin.Round,
+                                            pathEffect = dash,
+                                        ),
+                                )
+                            }
+                            if (leg.renewAfter)
+                                drawPin(camera.offset(leg.to.point, size), TransferOrange, "借", 10f)
+                            if (leg.mode == TravelMode.Transfer)
+                                drawPin(centre, TransferOrange, "换", 10f)
+                        }
+                    }
+                if (route != null || picking != null) {
+                    drawPin(camera.offset(origin.point, size), HangzhouGreen, "起", 11f)
+                    drawPin(camera.offset(destination.point, size), HainingPurple, "终", 11f)
+                    route
+                        ?.takeIf {
+                            it.fare == 0 || it.legs.any { leg -> leg.mode == TravelMode.Ride }
+                        }
+                        ?.returnStation
+                        ?.let {
+                            drawPin(camera.offset(it.point, size), rideColor(it.city), "还", 10f)
+                        }
+                }
+                val metres = scaleLengths.lastOrNull { it < camera.widthMetres / 3 } ?: 5
+                val scale = size.width * metres.toFloat() / camera.widthMetres.toFloat()
+                val x = 13.dp.toPx()
+                val y = size.height - 37.dp.toPx()
+                val ink = if (dark) Color(0xFFE6EEE6) else Color(0xFF536359)
+                drawLine(ink, Offset(x, y), Offset(x + scale, y), 1.2.dp.toPx())
+                drawLine(ink, Offset(x, y - 3.dp.toPx()), Offset(x, y), 1.2.dp.toPx())
+                drawLine(
+                    ink,
+                    Offset(x + scale, y - 3.dp.toPx()),
+                    Offset(x + scale, y),
+                    1.2.dp.toPx(),
+                )
+                drawMapText(
+                    if (metres >= 1000) "${metres / 1000} km" else "$metres m",
+                    Offset(x, y - 6.dp.toPx()),
+                    ink,
+                    10f,
+                )
             }
-            if (route != null || picking != null) {
-                drawPin(camera.offset(origin.point, size), HangzhouGreen, "起", 11f)
-                drawPin(camera.offset(destination.point, size), HainingPurple, "终", 11f)
-                route
-                    ?.takeIf { it.fare == 0 || it.legs.any { leg -> leg.mode == TravelMode.Ride } }
-                    ?.returnStation
-                    ?.let { drawPin(camera.offset(it.point, size), rideColor(it.city), "还", 10f) }
-            }
-            val metres = scaleLengths.lastOrNull { it < camera.widthMetres / 3 } ?: 5
-            val scale = size.width * metres.toFloat() / camera.widthMetres.toFloat()
-            val x = 13.dp.toPx()
-            val y = size.height - 37.dp.toPx()
-            val ink = if (dark) Color(0xFFE6EEE6) else Color(0xFF536359)
-            drawLine(ink, Offset(x, y), Offset(x + scale, y), 1.2.dp.toPx())
-            drawLine(ink, Offset(x, y - 3.dp.toPx()), Offset(x, y), 1.2.dp.toPx())
-            drawLine(ink, Offset(x + scale, y - 3.dp.toPx()), Offset(x + scale, y), 1.2.dp.toPx())
-            drawMapText(
-                if (metres >= 1000) "${metres / 1000} km" else "$metres m",
-                Offset(x, y - 6.dp.toPx()),
-                ink,
-                10f,
-            )
         }
 
         Surface(
@@ -497,10 +535,19 @@ internal fun RouteMap(
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 27.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            MapButton("+", "放大地图") { camera = camera.zoomBy(1.5f, viewSize) }
-            MapButton("−", "缩小地图") { camera = camera.zoomBy(1 / 1.5f, viewSize) }
+            MapButton("+", "放大地图") {
+                HomePerformance.event("放大地图")
+                camera = camera.zoomBy(1.5f, viewSize)
+            }
+            MapButton("−", "缩小地图") {
+                HomePerformance.event("缩小地图")
+                camera = camera.zoomBy(1 / 1.5f, viewSize)
+            }
             Spacer(Modifier.height(1.dp))
-            MapButton("全", "查看全部还车点") { camera = Camera.fit(stations.bounds, viewSize) }
+            MapButton("全", "查看全部还车点") {
+                HomePerformance.event("地图全览")
+                camera = Camera.fit(stations.bounds, viewSize)
+            }
             if (route != null)
                 MapButton("线", "显示整条路线") { camera = Camera.fit(routeBounds, viewSize) }
         }

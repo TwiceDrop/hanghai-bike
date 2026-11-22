@@ -179,10 +179,21 @@ class MainActivity : ComponentActivity() {
         acceptShare(intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        HomePerformance.attach(window)
+    }
+
+    override fun onPause() {
+        HomePerformance.detach(window)
+        super.onPause()
+    }
+
     @Suppress("DEPRECATION")
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus) return
+        HomePerformance.windowReady(window)
         val panel = window.decorView.display ?: return
         val active = panel.mode
         val fast =
@@ -313,6 +324,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     var choosing by rememberSaveable { mutableStateOf<Endpoint?>(null) }
     var picking by rememberSaveable { mutableStateOf<Endpoint?>(null) }
     var showingSources by remember { mutableStateOf(false) }
+    var showingPerformance by rememberSaveable { mutableStateOf(false) }
     var tapped by remember { mutableStateOf<GeoPoint?>(null) }
     var peek by remember { mutableStateOf<Place?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -320,12 +332,23 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val scroll = rememberScrollState()
 
+    if (HomePerformance.recording) {
+        val scrolling = scroll.isScrollInProgress
+        androidx.compose.runtime.DisposableEffect(scrolling) {
+            val timeline = HomePerformance.timeline
+            val slot = if (scrolling) timeline?.begin(HomeWork.Scroll) else null
+            onDispose { if (slot != null) timeline?.end(slot) }
+        }
+    }
+
     fun openRide(leg: JourneyLeg) {
         picking = null
+        HomePerformance.event("打开高德")
         launchError = openAmapRide(context, leg)
     }
 
     fun update(endpoint: Endpoint, place: Place) {
+        HomePerformance.event("更改行程端点")
         if (endpoint == Endpoint.Origin) origin = place else destination = place
         requested = false
         importText = ""
@@ -349,6 +372,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     }
     LaunchedEffect(picking) { if (picking != null) scroll.animateScrollTo(0) }
     fun selectFare(amount: Int, source: RoutePriority? = null) {
+        HomePerformance.event("选择方案")
         selectedFare = amount
         priority = source
         openAfterPlanning = false
@@ -363,12 +387,17 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         loadError = null
         failedFares.clear()
         try {
-            val fares = withContext(Dispatchers.Default) { data.railway.tripFares(start, end) }
+            val fares =
+                withContext(Dispatchers.Default) {
+                    measureHome(HomeWork.Fares) { data.railway.tripFares(start, end) }
+                }
             prices = fares
             val base =
                 plans[0]
                     ?: kotlinx.coroutines
-                        .runInterruptible(Dispatchers.Default) { data.planner.plan(start, end) }
+                        .runInterruptible(Dispatchers.Default) {
+                            measureHome(HomeWork.Cycling) { data.planner.plan(start, end) }
+                        }
                         .also { plans[0] = it }
             val planner = data.railway.FarePlanner(base, data.planner, data.catalog, fares)
             val pending = fares.filterNot(plans::containsKey).toMutableList()
@@ -378,7 +407,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                 try {
                     plans[amount] =
                         kotlinx.coroutines.runInterruptible(Dispatchers.Default) {
-                            planner.plan(amount)
+                            measureHome(HomeWork.Railway) { planner.plan(amount) }
                         }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
@@ -413,6 +442,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             if (picking != null) maxHeight * .50f else (maxHeight * .31f).coerceIn(160.dp, 250.dp)
         Column(Modifier.widthIn(max = 650.dp).fillMaxSize().padding(horizontal = 15.dp)) {
             HomeHeader { showingSources = true }
+            PerformanceControls(showingPerformance) { showingPerformance = it }
             Column(
                 Modifier.weight(1f).verticalScroll(scroll).padding(bottom = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -514,7 +544,16 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             { update(which, it) },
         )
     }
-    if (showingSources) SourcesSheet(data.catalog) { showingSources = false }
+    if (showingSources)
+        SourcesSheet(
+            data.catalog,
+            {
+                showingSources = false
+                showingPerformance = true
+            },
+        ) {
+            showingSources = false
+        }
     peek?.let { place ->
         AlertDialog(
             onDismissRequest = { peek = null },
@@ -987,7 +1026,10 @@ private fun PlacePicker(
         kotlinx.coroutines.delay(140)
         results =
             if (link != null || direct != null) emptyList()
-            else withContext(Dispatchers.IO) { store.search(query, current.point, city) }
+            else
+                withContext(Dispatchers.IO) {
+                    measureHome(HomeWork.Search) { store.search(query, current.point, city) }
+                }
         busy = false
     }
     ModalBottomSheet(
@@ -1081,7 +1123,7 @@ private fun PlacePicker(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SourcesSheet(catalog: Catalog, close: () -> Unit) {
+private fun SourcesSheet(catalog: Catalog, performance: () -> Unit, close: () -> Unit) {
     ModalBottomSheet(onDismissRequest = close, shape = RoundedCornerShape(29.dp, 29.dp)) {
         Column(
             Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 28.dp),
@@ -1092,6 +1134,7 @@ private fun SourcesSheet(catalog: Catalog, close: () -> Unit) {
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
             )
+            OutlinedButton(onClick = performance) { Text("首页性能调试") }
             Text("本机缓存 ${catalog.stations.size} 个有效坐标点。杭州来自 2026 年 11 月公开底表，海宁来自 2023 年 7 月快照。")
             Text("部分站点已经叮达样本核对。站点坐标按跨城样本估算对齐，临近道路的接入段和停车区域需以现场为准。")
             Text(
