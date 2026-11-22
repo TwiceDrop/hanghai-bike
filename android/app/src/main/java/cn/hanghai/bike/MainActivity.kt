@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -70,6 +71,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -608,9 +611,9 @@ private fun TripPicker(
                 style = MaterialTheme.typography.labelMedium,
                 color = colors.onSurfaceVariant,
             )
-            androidx.compose.runtime.key(origin, destination) {
-                FareTabs(prices, selectedFare, onFare)
-            }
+            val tabScroll =
+                rememberSaveable(origin, destination, saver = ScrollState.Saver) { ScrollState(0) }
+            FareTabs(prices, selectedFare, tabScroll, onFare)
             if (journey != null) {
                 val modes =
                     if (journey.fare == 0) "不坐轨道"
@@ -663,45 +666,54 @@ private fun TripPicker(
 }
 
 @Composable
-internal fun FareTabs(prices: List<Int>, selected: Int, onSelect: (Int) -> Unit) {
+private fun FareTabs(
+    prices: List<Int>,
+    selected: Int,
+    scroll: ScrollState,
+    onSelect: (Int) -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     Surface(
         modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
         shape = RoundedCornerShape(14.dp),
         color = colors.surfaceContainer,
     ) {
-        BoxWithConstraints(Modifier.fillMaxWidth().padding(3.dp)) {
-            val minWidth =
-                with(androidx.compose.ui.platform.LocalDensity.current) { 34.sp.toDp() + 12.dp }
-                    .coerceAtLeast(48.dp)
-            val width = (maxWidth / prices.size).coerceAtLeast(minWidth)
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup()) {
-                for (fare in prices) {
-                    val active = fare == selected
-                    Box(
-                        Modifier.width(width)
-                            .heightIn(min = 44.dp)
-                            .then(
-                                if (active)
-                                    Modifier.background(colors.primary, RoundedCornerShape(11.dp))
-                                else Modifier
-                            )
-                            .selectable(
-                                selected = active,
-                                role = Role.Tab,
-                                onClick = { onSelect(fare) },
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            "${fare} 元",
-                            maxLines = 1,
-                            softWrap = false,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (active) colors.onPrimary else colors.onSurfaceVariant,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+        val density = LocalDensity.current
+        var viewportWidth by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+        val minWidth = with(density) { 34.sp.toDp() + 12.dp }.coerceAtLeast(48.dp)
+        val width = (with(density) { viewportWidth.toDp() } / prices.size).coerceAtLeast(minWidth)
+        Row(
+            Modifier.fillMaxWidth()
+                .padding(3.dp)
+                .onSizeChanged { viewportWidth = it.width }
+                .horizontalScroll(scroll)
+                .selectableGroup()
+        ) {
+            for (fare in prices) {
+                val active = fare == selected
+                Box(
+                    Modifier.width(width)
+                        .heightIn(min = 44.dp)
+                        .then(
+                            if (active)
+                                Modifier.background(colors.primary, RoundedCornerShape(11.dp))
+                            else Modifier
                         )
-                    }
+                        .selectable(
+                            selected = active,
+                            role = Role.Tab,
+                            onClick = { onSelect(fare) },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "${fare} 元",
+                        maxLines = 1,
+                        softWrap = false,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (active) colors.onPrimary else colors.onSurfaceVariant,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                    )
                 }
             }
         }
@@ -760,64 +772,82 @@ private fun EndpointRow(endpoint: Endpoint, station: Place, first: Boolean, clic
 
 @Composable
 private fun RouteCard(plan: Journey, openRide: (JourneyLeg) -> Unit) {
+    val dark = isSystemInDarkTheme()
+    val overviewBackground = if (dark) Color(0xFF29495E) else Color(0xFFD2E7F5)
+    val overviewText = if (dark) Color(0xFFF1F7FB) else Color(0xFF19364A)
     Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface) {
-        Column(
-            Modifier.fillMaxWidth().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            val title =
-                when {
-                    plan.fare > 0 -> "轨道接驳 · ${plan.fare} 元"
-                    plan.legs.any { it.mode == TravelMode.Transfer } -> "跨城换骑"
-                    plan.legs.none { it.mode == TravelMode.Ride } -> "全程步行"
-                    else -> "同城骑行"
-                }
-            Text(
-                when {
-                    plan.legs.isEmpty() -> "起终点重合"
-                    plan.hasEstimates -> title
-                    else -> "$title · 约 ${plan.minutes} 分钟"
-                },
-                style = MaterialTheme.typography.titleLarge,
-            )
-            if (plan.fare == 0 || plan.legs.any { it.mode == TravelMode.Ride }) {
-                Text("还车点 · ${plan.returnStation.displayName}", fontWeight = FontWeight.SemiBold)
-                Text(
-                    listOf(plan.returnStation.city, plan.returnStation.address)
-                        .filter(String::isNotBlank)
-                        .joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            if (plan.fare > 0) Text("普通成人单程票 · 含约 7 分钟进出站及候车，每次换乘另计约 4 分钟。")
-            if (plan.hasEstimates) Text("部分路段仅有直线距离，实际里程以导航为准。")
-            else if (plan.fare > 0)
-                Text(
-                    "接驳步行约 ${plan.walkMetres.toInt()} 米 · 骑行 ${formatDistance(plan.legs.filter { it.mode == TravelMode.Ride }.sumOf { it.path.metres })}"
-                )
-            else if (plan.legs.isNotEmpty())
-                Text("全程 ${formatDistance(plan.metres)} · 其中步行约 ${plan.walkMetres.toInt()} 米")
-            for (leg in plan.legs) {
-                HorizontalDivider()
-                Text(leg.title(), style = MaterialTheme.typography.titleMedium)
-                val distance = formatDistance(leg.path.metres)
-                val distanceLabel = if (leg.path.straightLine) "直线 $distance" else distance
-                Text(
-                    if (leg.train != null)
-                        "${leg.from.name}上车 → ${leg.to.name} · 往${leg.train.direction}方向"
-                    else "${leg.from.name} → ${leg.to.name} · $distanceLabel",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                if (leg.mode == TravelMode.Ride) {
-                    if (!leg.path.straightLine)
+        Column(Modifier.fillMaxWidth()) {
+            Surface(color = overviewBackground, contentColor = overviewText) {
+                Column(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val title =
+                        when {
+                            plan.fare > 0 -> "轨道接驳 · ${plan.fare} 元"
+                            plan.legs.any { it.mode == TravelMode.Transfer } -> "跨城换骑"
+                            plan.legs.none { it.mode == TravelMode.Ride } -> "全程步行"
+                            else -> "同城骑行"
+                        }
+                    Text(
+                        when {
+                            plan.legs.isEmpty() -> "起终点重合"
+                            plan.hasEstimates -> title
+                            else -> "$title · 约 ${plan.minutes} 分钟"
+                        },
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                    if (plan.fare == 0 || plan.legs.any { it.mode == TravelMode.Ride }) {
                         Text(
-                            "预计骑行 ${kotlin.math.ceil(leg.path.metres / BIKE_METRES_PER_MINUTE).toInt()} 分钟"
+                            "还车点 · ${plan.returnStation.displayName}",
+                            fontWeight = FontWeight.SemiBold,
                         )
-                    if (leg.renewAfter) Text("在此先完成还车，再借车开始下一段。")
-                    if (leg.path.needsRenewal()) Text("本段可能骑满一小时，沿线未找到合适的换借点。")
-                    OutlinedButton(onClick = { openRide(leg) }) { Text("打开高德骑行") }
+                        Text(
+                            listOf(plan.returnStation.city, plan.returnStation.address)
+                                .filter(String::isNotBlank)
+                                .joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    if (plan.fare > 0) Text("普通成人单程票 · 含约 7 分钟进出站及候车，每次换乘另计约 4 分钟。")
+                    if (plan.hasEstimates) Text("部分路段仅有直线距离，实际里程以导航为准。")
+                    else if (plan.fare > 0)
+                        Text(
+                            "接驳步行约 ${plan.walkMetres.toInt()} 米 · 骑行 ${formatDistance(plan.legs.filter { it.mode == TravelMode.Ride }.sumOf { it.path.metres })}"
+                        )
+                    else if (plan.legs.isNotEmpty())
+                        Text(
+                            "全程 ${formatDistance(plan.metres)} · 其中步行约 ${plan.walkMetres.toInt()} 米"
+                        )
                 }
             }
+            if (plan.legs.isNotEmpty())
+                Column(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for ((index, leg) in plan.legs.withIndex()) {
+                        if (index > 0) HorizontalDivider()
+                        Text(leg.title(), style = MaterialTheme.typography.titleMedium)
+                        val distance = formatDistance(leg.path.metres)
+                        val distanceLabel = if (leg.path.straightLine) "直线 $distance" else distance
+                        Text(
+                            if (leg.train != null)
+                                "${leg.from.name}上车 → ${leg.to.name} · 往${leg.train.direction}方向"
+                            else "${leg.from.name} → ${leg.to.name} · $distanceLabel",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        if (leg.mode == TravelMode.Ride) {
+                            if (!leg.path.straightLine)
+                                Text(
+                                    "预计骑行 ${kotlin.math.ceil(leg.path.metres / BIKE_METRES_PER_MINUTE).toInt()} 分钟"
+                                )
+                            if (leg.renewAfter) Text("在此先完成还车，再借车开始下一段。")
+                            if (leg.path.needsRenewal()) Text("本段可能骑满一小时，沿线未找到合适的换借点。")
+                            OutlinedButton(onClick = { openRide(leg) }) { Text("打开高德骑行") }
+                        }
+                    }
+                }
         }
     }
 }
