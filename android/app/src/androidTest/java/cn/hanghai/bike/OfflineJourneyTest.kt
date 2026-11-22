@@ -81,6 +81,13 @@ class OfflineJourneyTest {
         assertTrue("Full extent drew ${markers.size} markers", markers.size < 100)
         assertNull(LayerKey.forStreetView(markers.first().centre, 120_000.0, .65))
         assertNotNull(LayerKey.forStreetView(markers.first().centre, 1000.0, .65))
+        val display = overview.markers(overview.bounds, 450.0)
+        assertEquals(overview.active.size, display.sumOf { it.count })
+        for ((i, marker) in display.withIndex()) {
+            for (other in display.drop(i + 1)) assertTrue(
+                marker.centre.distanceTo(other.centre) >= 32 * 450.0
+            )
+        }
         val allIds = overview.visible(overview.bounds, 0.0).flatMap { it.members }.map { it.id }
         assertEquals(overview.active.map(Station::id).toSet(), allIds.toSet())
         assertEquals(overview.active.size, allIds.size)

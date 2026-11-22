@@ -173,9 +173,9 @@ internal fun RouteMap(
         remember(stations, camera, viewSize, density) {
             if (viewSize.width == 0) emptyList()
             else
-                stations.visible(
+                stations.markers(
                     camera.bounds(sizePx),
-                    camera.widthMetres * with(density) { 43.dp.toPx() } / viewSize.width,
+                    camera.widthMetres * with(density) { 1.dp.toPx() } / viewSize.width,
                 )
         }
     val visibleMarkers by rememberUpdatedState(markers)
@@ -255,8 +255,9 @@ internal fun RouteMap(
                                     }
                             when {
                                 hit == null -> pick(camera.coordinate(tapped, viewport))
-                                hit.count == 1 -> selectStation(hit.members.single())
-                                hit.children.isEmpty() -> coincident = hit.members
+                                hit.count == 1 -> selectStation(checkNotNull(hit.single))
+                                hit.terminal || camera.widthMetres <= 81 ->
+                                    coincident = hit.stations()
                                 else ->
                                     camera =
                                         Camera(

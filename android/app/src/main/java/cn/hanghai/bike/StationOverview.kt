@@ -18,7 +18,7 @@ internal class StationOverview(stations: List<Station>) {
                 stations.sumOf { it.point.lon } / count,
                 stations.sumOf { it.point.lat } / count,
             )
-        val city = if (stations.count { it.city == "杭州" } * 2 >= count) "杭州" else "海宁"
+        val hangzhouCount = stations.count { it.city == "杭州" }
         val span =
             max(
                 (bounds.east - bounds.west) * METRES_PER_LON,
@@ -71,6 +71,55 @@ internal class StationOverview(stations: List<Station>) {
                 for (child in children) child.collect(view, maxSpan, result)
             }
         }
+    }
+
+    class Marker(first: Tile) {
+        val centre = first.centre
+        private val tiles = mutableListOf(first)
+        var count = first.count
+            private set
+
+        private var hangzhouCount = first.hangzhouCount
+        val city
+            get() = if (hangzhouCount * 2 >= count) "杭州" else "海宁"
+
+        val single
+            get() = if (count == 1) tiles.first().members.single() else null
+
+        val terminal
+            get() = tiles.size == 1 && tiles.first().children.isEmpty()
+
+        fun add(tile: Tile) {
+            tiles.add(tile)
+            count += tile.count
+            hangzhouCount += tile.hangzhouCount
+        }
+
+        fun stations(): List<Station> = buildList {
+            fun visit(tile: Tile) {
+                addAll(tile.members)
+                tile.children.forEach(::visit)
+            }
+            tiles.forEach(::visit)
+        }
+    }
+
+    fun markers(view: GeoBounds, metresPerDp: Double): List<Marker> {
+        val groups = mutableListOf<Marker>()
+        // Anchor to the densest tile. Adjacent tiles' centroids can otherwise lie on top of each
+        // other.
+        val separation = 32 * metresPerDp
+        val distanceSquared = separation * separation
+        for (tile in visible(view, 56 * metresPerDp).sortedByDescending { it.count }) {
+            val previous =
+                groups.firstOrNull {
+                    val x = (it.centre.lon - tile.centre.lon) * METRES_PER_LON
+                    val y = (it.centre.lat - tile.centre.lat) * METRES_PER_LAT
+                    x * x + y * y < distanceSquared
+                }
+            if (previous == null) groups.add(Marker(tile)) else previous.add(tile)
+        }
+        return groups
     }
 
     fun visible(view: GeoBounds, maxSpan: Double): List<Tile> = buildList {
