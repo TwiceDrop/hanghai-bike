@@ -87,7 +87,33 @@ internal class RailNetwork(assets: AssetManager) {
 
     private data class Option(val from: Int, val to: Int, val fare: Int, val seconds: Int)
 
-    private fun candidates(origin: Place, destination: Place, budget: Int): List<Option> {
+    fun tripFares(origin: Place, destination: Place): List<Int> {
+        if (origin.point.distanceTo(destination.point) < 800) return listOf(0)
+        fun nearest(place: Place) =
+            stations.indices.minBy { stations[it].point.distanceTo(place.point) }
+        val from = nearest(origin)
+        val to = nearest(destination)
+        if (from == to) return listOf(0)
+        val route = tree(from)
+        if (route.cost[route.best[to]] == Int.MAX_VALUE) return listOf(0)
+        val stops = platformPath(route, to).map { platforms[it].station }.distinct()
+        val fullFare = fare(from, to)
+        val prices = sortedSetOf(0)
+        for (i in stops.indices) {
+            for (j in i + 1 until stops.size) {
+                val price = fare(stops[i], stops[j])
+                if (price in 1..fullFare) prices.add(price)
+            }
+        }
+        return prices.toList()
+    }
+
+    private fun platformPath(tree: Tree, to: Int) =
+        generateSequence(tree.best[to]) { tree.parent[it].takeIf { p -> p >= 0 } }
+            .toList()
+            .asReversed()
+
+    private fun candidates(origin: Place, destination: Place, price: Int): List<Option> {
         fun access(p: Place, s: Place): Int {
             val metres = p.point.distanceTo(s.point)
             return (minOf(metres * 1.25 / 75, 4 + metres * 1.28 / BIKE_METRES_PER_MINUTE) * 60)
@@ -95,40 +121,27 @@ internal class RailNetwork(assets: AssetManager) {
         }
         val entry = stations.map { access(origin, it) }
         val exit = stations.map { access(destination, it) }
-        val best = mutableMapOf<Int, MutableList<Option>>()
+        val best = mutableListOf<Option>()
         for (from in stations.indices) {
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
             val tree = tree(from)
             for (to in stations.indices) {
-                val price = fare(from, to)
-                if (price !in 1..budget) continue
+                if (fare(from, to) != price) continue
                 val rail = tree.cost[tree.best[to]]
                 if (rail == Int.MAX_VALUE) continue
                 val seconds = entry[from] + exit[to] + rail + 420
-                val list = best.getOrPut(price) { mutableListOf() }
-                if (list.size == 2 && seconds >= list.last().seconds) continue
-                val option = Option(from, to, price, seconds)
-                list.add(option)
-                list.sortBy { it.seconds }
-                if (list.size > 2) list.removeAt(2)
+                if (best.size == 2 && seconds >= best.last().seconds) continue
+                best.add(Option(from, to, price, seconds))
+                best.sortBy { it.seconds }
+                if (best.size > 2) best.removeAt(2)
             }
         }
-        val front = mutableListOf<Option>()
-        for (list in best.toSortedMap().values) {
-            if (front.isEmpty() || list.first().seconds < front.last().seconds)
-                front.add(list.first())
-        }
-        if (front.isEmpty()) return emptyList()
-        val tiers = listOf(front.first(), front[front.size / 2], front.last()).distinct()
-        return tiers.flatMap { best.getValue(it.fare) }
+        return best
     }
 
     private fun legs(from: Int, to: Int): List<JourneyLeg> {
         val t = tree(from)
-        val path =
-            generateSequence(t.best[to]) { t.parent[it].takeIf { n -> n >= 0 } }
-                .toList()
-                .asReversed()
+        val path = platformPath(t, to)
         val result = mutableListOf<JourneyLeg>()
         var i = 0
         var transferSeconds = 0
@@ -168,18 +181,12 @@ internal class RailNetwork(assets: AssetManager) {
         return result
     }
 
-    fun alternatives(
-        base: Journey,
-        budget: Int,
-        planner: JourneyPlanner,
-        catalog: Catalog,
-    ): List<Journey> {
-        if (budget < 2 || base.origin.point.distanceTo(base.destination.point) < 800)
-            return emptyList()
+    fun planFare(base: Journey, price: Int, planner: JourneyPlanner, catalog: Catalog): Journey {
+        if (price == 0) return base
         val before = mutableMapOf<Int, List<JourneyLeg>>()
         val after = mutableMapOf<Int, List<JourneyLeg>>()
         val choices =
-            candidates(base.origin, base.destination, budget).map { opt ->
+            candidates(base.origin, base.destination, price).map { opt ->
                 val first =
                     before.getOrPut(opt.from) {
                         planner.railAccess(base.origin, stations[opt.from])
@@ -198,22 +205,8 @@ internal class RailNetwork(assets: AssetManager) {
                     opt.fare,
                 )
             }
-        val sorted =
-            choices
-                .groupBy { it.fare }
-                .toSortedMap()
-                .values
-                .map { group -> group.minWith(compareBy({ it.hasEstimates }, { it.minutes })) }
-        val result = mutableListOf<Journey>()
-        for (r in sorted) {
-            if (
-                result.none { old ->
-                    (!old.hasEstimates || r.hasEstimates) && old.minutes <= r.minutes
-                }
-            )
-                result.add(r)
-        }
-        return result
+        return choices.minWithOrNull(compareBy({ it.hasEstimates }, { it.minutes }))
+            ?: error("当前行程没有 ${price} 元的轨道方案")
     }
 }
 

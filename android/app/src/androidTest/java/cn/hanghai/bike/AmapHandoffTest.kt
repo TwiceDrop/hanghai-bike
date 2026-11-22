@@ -5,14 +5,14 @@ import android.app.Instrumentation.ActivityMonitor
 import android.app.Instrumentation.ActivityResult
 import android.content.Intent
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.LinkedBlockingQueue
@@ -26,7 +26,7 @@ class AmapHandoffTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
     @Test
-    fun importedShopReturnsToEndpointAndBudgetShowsComparisons() {
+    fun importedShopCanSwitchHorizontalFareTabs() {
         val ctx = ui.activity
         val send =
             Intent(ctx, MainActivity::class.java)
@@ -46,12 +46,27 @@ class AmapHandoffTest {
         waitText("使用测试小吃铺")
         ui.onNodeWithText("使用测试小吃铺").performClick()
         waitText("测试小吃铺")
-        ui.onNodeWithText("轨道预算 · 0 元（仅骑行）").performScrollTo().performClick()
-        ui.onNode(hasSetTextAction()).performTextReplacement("4")
-        ui.onNodeWithText("确定").performClick()
-        ui.onNodeWithText("比较骑行与轨道方案").performScrollTo().performClick()
-        waitText("比较方案")
-        ui.onNodeWithText("比较方案").performScrollTo().assertIsDisplayed()
+        waitText("7 元")
+        val zero = ui.onNodeWithText("0 元")
+        val two = ui.onNodeWithText("2 元")
+        val top = ui.onNodeWithText("7 元")
+        zero.performScrollTo().assertIsSelected()
+        val firstBounds = zero.getUnclippedBoundsInRoot()
+        val secondBounds = two.getUnclippedBoundsInRoot()
+        assertEquals(firstBounds.top, secondBounds.top)
+        assertTrue(firstBounds.left < secondBounds.left)
+        top.performScrollTo().performClick().assertIsSelected()
+        ui.waitUntil(180_000) {
+            ui.onAllNodesWithText("轨道接驳 · 7 元", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        zero.performScrollTo().performClick().assertIsSelected()
+        ui.onNodeWithText("不坐轨道 ·", substring = true).assertExists()
+        two.performScrollTo().performClick().assertIsSelected()
+        ui.waitUntil(180_000) {
+            ui.onAllNodesWithText("轨道接驳 · 2 元", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        top.performScrollTo().performClick().assertIsSelected()
+        ui.onNodeWithText("轨道接驳 · 7 元", substring = true).assertExists()
     }
 
     @Test

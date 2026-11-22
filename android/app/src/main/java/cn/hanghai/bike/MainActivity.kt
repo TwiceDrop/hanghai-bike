@@ -6,6 +6,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +29,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -67,6 +70,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -281,10 +285,11 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         }
     var requested by rememberSaveable { mutableStateOf(false) }
     var openAfterPlanning by remember { mutableStateOf(false) }
-    var plan by remember { mutableStateOf<Journey?>(null) }
-    var options by remember { mutableStateOf(emptyList<Journey>()) }
-    var budget by rememberSaveable { mutableStateOf(0) }
-    var editingBudget by rememberSaveable { mutableStateOf(false) }
+    var selectedFare by rememberSaveable(origin, destination) { mutableStateOf(0) }
+    val plans =
+        remember(origin, destination) { androidx.compose.runtime.mutableStateMapOf<Int, Journey>() }
+    val plan = plans[selectedFare]
+    var prices by remember(origin, destination) { mutableStateOf(listOf(0)) }
     var importText by rememberSaveable { mutableStateOf("") }
     var sharedPending by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(shared) {
@@ -313,10 +318,8 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     fun update(endpoint: Endpoint, place: Place) {
         if (endpoint == Endpoint.Origin) origin = place else destination = place
         requested = false
-        options = emptyList()
         importText = ""
         working = false
-        plan = null
         error = null
         choosing = null
         picking = null
@@ -337,29 +340,31 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         tapped = null
     }
     LaunchedEffect(picking) { if (picking != null) scroll.animateScrollTo(0) }
-    LaunchedEffect(origin, destination, requested, budget) {
+    LaunchedEffect(origin, destination) {
+        val start = origin
+        val end = destination
+        prices = withContext(Dispatchers.Default) { data.railway.tripFares(start, end) }
+    }
+    LaunchedEffect(origin, destination, requested, selectedFare) {
         if (!requested) return@LaunchedEffect
-        working = true
-        options = emptyList()
-        plan = null
+        val start = origin
+        val end = destination
+        val amount = selectedFare
+        working = plans[amount] == null
         error = null
         try {
+            val base =
+                plans[0]
+                    ?: kotlinx.coroutines
+                        .runInterruptible(Dispatchers.Default) { data.planner.plan(start, end) }
+                        .also { plans[0] = it }
             val result =
-                kotlinx.coroutines.runInterruptible(Dispatchers.Default) {
-                    data.planner.plan(origin, destination)
-                }
-            plan = result
-            if (budget > 0) {
-                options =
-                    listOf(result) +
-                        kotlinx.coroutines.runInterruptible(Dispatchers.Default) {
-                            data.railway.alternatives(result, budget, data.planner, data.catalog)
+                plans[amount]
+                    ?: kotlinx.coroutines
+                        .runInterruptible(Dispatchers.Default) {
+                            data.railway.planFare(base, amount, data.planner, data.catalog)
                         }
-                plan =
-                    options
-                        .filterNot { it.hasEstimates }
-                        .minWithOrNull(compareBy({ it.minutes }, { it.fare })) ?: result
-            }
+                        .also { plans[amount] = it }
             if (openAfterPlanning) {
                 openAfterPlanning = false
                 if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
@@ -416,104 +421,38 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                         val old = origin
                         origin = destination
                         destination = old
-                        plan = null
                         requested = false
-                        options = emptyList()
+                        working = false
+                        error = null
                         openAfterPlanning = false
                         launchError = null
                     },
                     onPlan = {
                         val current = plan
                         if (current == null) {
-                            openAfterPlanning = budget == 0
+                            openAfterPlanning = selectedFare == 0
                             requested = true
                         } else {
                             current.legs.firstOrNull { it.mode == TravelMode.Ride }?.let(::openRide)
                         }
                     },
-                    budget = budget,
-                    editBudget = { editingBudget = true },
-                    hasRide = plan?.legs?.any { it.mode == TravelMode.Ride },
+                    prices = prices,
+                    selectedFare = selectedFare,
+                    onFare = { amount ->
+                        openAfterPlanning = false
+                        launchError = null
+                        error = null
+                        selectedFare = amount
+                        working = plans[amount] == null
+                        requested = true
+                    },
+                    baseline = plans[0],
+                    journey = plan,
                 )
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (options.isNotEmpty()) {
-                    Text("比较方案", style = MaterialTheme.typography.titleMedium)
-                    if (options.size == 1) Text("此预算和起终点下没有合适的轨道方案。")
-                    for (choice in options) {
-                        val rail = choice.legs.mapNotNull { it.train }
-                        val base = options.first()
-                        val delta = base.minutes - choice.minutes
-                        val change =
-                            when {
-                                choice == base || base.hasEstimates || choice.hasEstimates -> ""
-                                delta > 0 -> " · 省 ${delta} 分钟"
-                                delta < 0 -> " · 多 ${-delta} 分钟"
-                                else -> " · 用时相当"
-                            }
-                        OutlinedButton(
-                            onClick = { plan = choice },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(Modifier.fillMaxWidth()) {
-                                Text(
-                                    (if (choice == plan) "✓ " else "") +
-                                        (if (rail.isEmpty()) "不坐轨道"
-                                        else "乘 ${rail.sumOf { it.stops }} 站") +
-                                        " · 票价 ${choice.fare} 元"
-                                )
-                                Text(
-                                    (if (choice.hasEstimates) "接驳时间待确认"
-                                    else "约 ${choice.minutes} 分钟") + change,
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                        }
-                    }
-                }
                 plan?.let { result -> RouteCard(result, ::openRide) }
             }
         }
-    }
-    if (editingBudget) {
-        var value by rememberSaveable { mutableStateOf(budget.toString()) }
-        AlertDialog(
-            onDismissRequest = { editingBudget = false },
-            title = { Text("单程轨道票价预算") },
-            text = {
-                Column {
-                    OutlinedTextField(
-                        value,
-                        { if (it.length <= 4 && it.all(Char::isDigit)) value = it },
-                        label = { Text("每人最多花多少元") },
-                        singleLine = true,
-                        keyboardOptions =
-                            androidx.compose.foundation.text.KeyboardOptions(
-                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
-                            ),
-                    )
-                    Text("填 0 只规划骑行。填入预算后可比较不同票价和全程用时。")
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = value.toIntOrNull() != null,
-                    onClick = {
-                        if (budget != value.toInt()) {
-                            budget = value.toInt()
-                            requested = false
-                            working = false
-                            options = emptyList()
-                            plan = null
-                            openAfterPlanning = false
-                        }
-                        editingBudget = false
-                    },
-                ) {
-                    Text("确定")
-                }
-            },
-            dismissButton = { TextButton(onClick = { editingBudget = false }) { Text("取消") } },
-        )
     }
     sharedPending?.let { incoming ->
         fun pick(endpoint: Endpoint) {
@@ -629,9 +568,11 @@ private fun TripPicker(
     onSelect: (Endpoint) -> Unit,
     onSwap: () -> Unit,
     onPlan: () -> Unit,
-    budget: Int,
-    editBudget: () -> Unit,
-    hasRide: Boolean?,
+    prices: List<Int>,
+    selectedFare: Int,
+    onFare: (Int) -> Unit,
+    baseline: Journey?,
+    journey: Journey?,
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(shape = RoundedCornerShape(28.dp), color = colors.surface) {
@@ -661,9 +602,41 @@ private fun TripPicker(
                     Text("⇅", fontSize = 23.sp, fontWeight = FontWeight.Medium)
                 }
             }
-            TextButton(onClick = editBudget, enabled = !working) {
-                Text(if (budget == 0) "轨道预算 · 0 元（仅骑行）" else "轨道预算 · 最多 ${budget} 元")
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "轨道票价",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.onSurfaceVariant,
+            )
+            androidx.compose.runtime.key(origin, destination) {
+                FareTabs(prices, selectedFare, onFare)
             }
+            if (journey != null) {
+                val modes =
+                    if (journey.fare == 0) "不坐轨道"
+                    else "乘轨道 ${journey.legs.sumOf { it.train?.stops ?: 0 }} 站"
+                val duration = if (journey.hasEstimates) "接驳时间待确认" else "全程约 ${journey.minutes} 分钟"
+                val difference =
+                    if (
+                        journey.fare > 0 &&
+                            baseline != null &&
+                            !baseline.hasEstimates &&
+                            !journey.hasEstimates
+                    ) {
+                        val delta = baseline.minutes - journey.minutes
+                        when {
+                            delta > 0 -> " · 比 0 元省 ${delta} 分钟"
+                            delta < 0 -> " · 比 0 元多 ${-delta} 分钟"
+                            else -> " · 与 0 元用时相当"
+                        }
+                    } else ""
+                Text(
+                    "$modes · $duration$difference",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(bottom = 7.dp),
+                )
+            }
+            val hasRide = journey?.legs?.any { it.mode == TravelMode.Ride }
             Button(
                 onClick = onPlan,
                 enabled = !working && hasRide != false,
@@ -678,12 +651,58 @@ private fun TripPicker(
                     when {
                         working -> "正在规划路线"
                         hasRide == false -> "查看下方路线"
-                        budget > 0 && hasRide == null -> "比较骑行与轨道方案"
+                        selectedFare > 0 && hasRide == null -> "规划轨道接驳"
                         hasRide == true -> "打开首段高德骑行"
                         else -> "规划并打开高德"
                     },
                     fontWeight = FontWeight.SemiBold,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun FareTabs(prices: List<Int>, selected: Int, onSelect: (Int) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surfaceContainer,
+    ) {
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(3.dp)) {
+            val minWidth =
+                with(androidx.compose.ui.platform.LocalDensity.current) { 34.sp.toDp() + 12.dp }
+                    .coerceAtLeast(48.dp)
+            val width = (maxWidth / prices.size).coerceAtLeast(minWidth)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup()) {
+                for (fare in prices) {
+                    val active = fare == selected
+                    Box(
+                        Modifier.width(width)
+                            .heightIn(min = 44.dp)
+                            .then(
+                                if (active)
+                                    Modifier.background(colors.primary, RoundedCornerShape(11.dp))
+                                else Modifier
+                            )
+                            .selectable(
+                                selected = active,
+                                role = Role.Tab,
+                                onClick = { onSelect(fare) },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "${fare} 元",
+                            maxLines = 1,
+                            softWrap = false,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (active) colors.onPrimary else colors.onSurfaceVariant,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        )
+                    }
+                }
             }
         }
     }

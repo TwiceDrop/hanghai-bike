@@ -70,7 +70,7 @@ class MultimodalTest {
     }
 
     @Test
-    fun officialStationPairsAndPartialRailWithinBudget() {
+    fun faresRunFromZeroToFullFareAndSelectExactRoutes() {
         val network = RailNetwork(context.assets)
         fun index(name: String) =
             network.stations.indexOfFirst { it.name == name }.also { assertTrue(it >= 0) }
@@ -84,8 +84,18 @@ class MultimodalTest {
         val from = network.stations[index(boundary)]
         val to = network.stations[index(end)]
         val base = planner.plan(from, to)
-        assertTrue(network.alternatives(base, 1, planner, catalog).isEmpty())
-        val options = network.alternatives(base, 9, planner, catalog)
+        val fares = listOf(0, 2, 3, 4, 5, 6, 7, 8, 9)
+        assertEquals(fares, network.tripFares(from, to))
+        assertEquals(fares, network.tripFares(to, from))
+        assertEquals(listOf(0), network.tripFares(from, from))
+        assertEquals(listOf(0, 2), network.tripFares(from, network.stations[index("许村")]))
+        assertEquals(
+            fare("武林广场", end),
+            network.tripFares(network.stations[index("武林广场")], to).last(),
+        )
+        assertSame(base, network.planFare(base, 0, planner, catalog))
+        val options = fares.drop(1).map { network.planFare(base, it, planner, catalog) }
+        assertEquals(fares.drop(1), options.map { it.fare })
         assertTrue(options.any { it.fare < 9 })
         assertTrue(options.any { it.fare == 9 && it.legs.sumOf { l -> l.train?.stops ?: 0 } == 11 })
         for (j in options) {
