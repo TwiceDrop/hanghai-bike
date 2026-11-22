@@ -1,0 +1,707 @@
+package cn.hanghai.bike
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private val Light =
+    lightColorScheme(
+        primary = Color(0xFF14674F),
+        onPrimary = Color(0xFFFFFFFF),
+        primaryContainer = Color(0xFFD2ECDD),
+        onPrimaryContainer = Color(0xFF173B2B),
+        secondary = Color(0xFF456456),
+        secondaryContainer = Color(0xFFE3EEE4),
+        onSecondaryContainer = Color(0xFF21392E),
+        tertiary = Color(0xFF694C93),
+        tertiaryContainer = Color(0xFFEDE3FA),
+        onTertiaryContainer = Color(0xFF402865),
+        background = Color(0xFFF3F6F0),
+        onBackground = Color(0xFF19221B),
+        surface = Color(0xFFFBFDF8),
+        onSurface = Color(0xFF19221B),
+        surfaceContainer = Color(0xFFEDF2EA),
+        surfaceContainerLow = Color(0xFFF5F8F2),
+        surfaceContainerHigh = Color(0xFFE6EDE4),
+        surfaceContainerHighest = Color(0xFFDEE8DD),
+        onSurfaceVariant = Color(0xFF4F6057),
+        outlineVariant = Color(0xFFD2DCD0),
+    )
+
+private val Dark =
+    darkColorScheme(
+        primary = Color(0xFF9AD8BC),
+        onPrimary = Color(0xFF003826),
+        primaryContainer = Color(0xFF244A3A),
+        onPrimaryContainer = Color(0xFFD2ECDD),
+        secondaryContainer = Color(0xFF2D4438),
+        onSecondaryContainer = Color(0xFFD4E9DA),
+        tertiary = Color(0xFFD7B9F7),
+        tertiaryContainer = Color(0xFF45315C),
+        onTertiaryContainer = Color(0xFFF0E1FF),
+        background = Color(0xFF111914),
+        onBackground = Color(0xFFE6EFE7),
+        surface = Color(0xFF18221B),
+        onSurface = Color(0xFFE6EFE7),
+        surfaceContainer = Color(0xFF202B23),
+        surfaceContainerLow = Color(0xFF1A241D),
+        surfaceContainerHigh = Color(0xFF27342B),
+        surfaceContainerHighest = Color(0xFF324036),
+        onSurfaceVariant = Color(0xFFBCCDC0),
+        outlineVariant = Color(0xFF3E4E43),
+    )
+
+private data class BikeData(val catalog: Catalog, val map: CityMap, val planner: JourneyPlanner) {
+    companion object {
+        private var loaded: BikeData? = null
+
+        @Synchronized
+        fun load(context: android.content.Context): BikeData {
+            loaded?.let {
+                return it
+            }
+            val catalog = Catalog.load(context.assets)
+            val bikes = Planner(catalog, RoadNetwork.load(context))
+            return BikeData(
+                    catalog,
+                    CityMap.open(context),
+                    JourneyPlanner(catalog, bikes, WalkNetwork.load(context)),
+                )
+                .also { loaded = it }
+        }
+    }
+}
+
+private sealed interface AppData {
+    data object Loading : AppData
+
+    data object Failed : AppData
+
+    data class Ready(val data: BikeData) : AppData
+}
+
+class MainActivity : ComponentActivity() {
+    @Suppress("DEPRECATION")
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) return
+        val panel = window.decorView.display ?: return
+        val active = panel.mode
+        val fast =
+            panel.supportedModes
+                .filter {
+                    it.physicalWidth == active.physicalWidth &&
+                        it.physicalHeight == active.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate } ?: return
+        val params = window.attributes
+        params.preferredRefreshRate = fast.refreshRate
+        if (android.os.Build.VERSION.SDK_INT < 35) params.preferredDisplayModeId = fast.modeId
+        window.attributes = params
+        if (android.os.Build.VERSION.SDK_INT >= 35)
+            window.decorView.requestedFrameRate =
+                android.view.View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light) {
+                val app by
+                    produceState<AppData>(AppData.Loading, assets) {
+                        value =
+                            withContext(Dispatchers.IO) {
+                                try {
+                                    AppData.Ready(BikeData.load(applicationContext))
+                                } catch (error: Exception) {
+                                    android.util.Log.e(
+                                        "HangHaiBike",
+                                        "Could not load the offline map",
+                                        error,
+                                    )
+                                    AppData.Failed
+                                }
+                            }
+                    }
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background,
+                ) {
+                    when (val loaded = app) {
+                        AppData.Loading -> LoadScreen(false)
+                        AppData.Failed -> LoadScreen(true)
+                        is AppData.Ready -> BikeHome(loaded.data)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LoadScreen(failed: Boolean) {
+    Column(
+        Modifier.fillMaxSize().padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        BikeSymbol(Modifier.size(56.dp), MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.height(12.dp))
+        Text("杭海骑行", style = MaterialTheme.typography.headlineMedium)
+        Spacer(Modifier.height(14.dp))
+        if (!failed) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp)
+        Spacer(Modifier.height(12.dp))
+        Text(
+            if (failed) "离线数据读取失败，请重新安装完整安装包" else "正在载入离线地图",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+private enum class Endpoint(val label: String) {
+    Origin("起点"),
+    Destination("终点"),
+}
+
+private val PlaceSaver =
+    androidx.compose.runtime.saveable.listSaver<Place, Any>(
+        save = { listOf(it.point.lon, it.point.lat, it.name, it.stationId.orEmpty()) },
+        restore = {
+            Place(
+                GeoPoint(it[0] as Double, it[1] as Double),
+                it[2] as String,
+                (it[3] as String).ifEmpty { null },
+            )
+        },
+    )
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BikeHome(data: BikeData) {
+    var origin by
+        rememberSaveable(stateSaver = PlaceSaver) {
+            mutableStateOf(Place(GeoPoint(120.2950, 30.4244), "保健路附近"))
+        }
+    var destination by
+        rememberSaveable(stateSaver = PlaceSaver) {
+            mutableStateOf(Place(GeoPoint(120.3880, 30.4428), "海宁高铁西站附近"))
+        }
+    var requested by rememberSaveable { mutableStateOf(true) }
+    var plan by remember { mutableStateOf<Journey?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var working by remember { mutableStateOf(false) }
+    var choosing by rememberSaveable { mutableStateOf<Endpoint?>(null) }
+    var picking by rememberSaveable { mutableStateOf<Endpoint?>(null) }
+    var showingSources by remember { mutableStateOf(false) }
+    var tapped by remember { mutableStateOf<GeoPoint?>(null) }
+    var peek by remember { mutableStateOf<Place?>(null) }
+    var navigating by rememberSaveable { mutableStateOf(false) }
+    var position by remember { mutableStateOf<GeoPoint?>(null) }
+    val scroll = rememberScrollState()
+
+    fun update(endpoint: Endpoint, place: Place) {
+        if (endpoint == Endpoint.Origin) origin = place else destination = place
+        requested = false
+        working = false
+        plan = null
+        error = null
+        choosing = null
+        picking = null
+        peek = null
+        navigating = false
+        position = null
+    }
+    LaunchedEffect(tapped) {
+        val point = tapped ?: return@LaunchedEffect
+        val name = withContext(Dispatchers.IO) { data.map.nameAt(point) }
+        val place =
+            Place(
+                point,
+                name ?: String.format(Locale.ROOT, "地图选点 %.5f, %.5f", point.lat, point.lon),
+            )
+        val endpoint = picking
+        if (endpoint == null) peek = place else update(endpoint, place)
+        tapped = null
+    }
+    LaunchedEffect(picking) { if (picking != null) scroll.animateScrollTo(0) }
+    LaunchedEffect(origin, destination, requested) {
+        if (!requested) return@LaunchedEffect
+        working = true
+        plan = null
+        error = null
+        try {
+            plan =
+                kotlinx.coroutines.runInterruptible(Dispatchers.Default) {
+                    data.planner.plan(origin, destination)
+                }
+        } catch (e: IllegalStateException) {
+            error = e.message
+        }
+        working = false
+    }
+    BoxWithConstraints(
+        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        val mapHeight =
+            if (navigating || picking != null) (maxHeight * .50f)
+            else if (maxHeight < 690.dp) 238.dp else 300.dp
+        Column(Modifier.widthIn(max = 650.dp).fillMaxSize().padding(horizontal = 15.dp)) {
+            HomeHeader { showingSources = true }
+            Column(
+                Modifier.weight(1f).verticalScroll(scroll).padding(bottom = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                RouteMap(
+                    data.map,
+                    data.catalog.stations,
+                    origin,
+                    destination,
+                    plan,
+                    { if (!navigating) tapped = it },
+                    Modifier.fillMaxWidth().height(mapHeight),
+                    position,
+                    picking?.label,
+                )
+                if (navigating && plan != null) {
+                    NavigationPanel(plan!!, { position = it }) {
+                        navigating = false
+                        position = null
+                    }
+                } else {
+                    if (picking != null) TextButton(onClick = { picking = null }) { Text("取消地图选点") }
+                    TripPicker(
+                        origin,
+                        destination,
+                        working,
+                        onSelect = {
+                            picking = null
+                            choosing = it
+                        },
+                        onSwap = {
+                            val old = origin
+                            origin = destination
+                            destination = old
+                            plan = null
+                            requested = true
+                        },
+                        onPlan = { requested = true },
+                    )
+                    plan?.let { result -> RouteCard(result) { navigating = true } }
+                    error?.let {
+                        Text(
+                            it,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+    LaunchedEffect(navigating) { if (navigating) scroll.scrollTo(0) }
+    choosing?.let { which ->
+        PlacePicker(
+            data.map,
+            which,
+            if (which == Endpoint.Origin) origin else destination,
+            { choosing = null },
+            {
+                choosing = null
+                picking = which
+            },
+            { update(which, it) },
+        )
+    }
+    if (showingSources) SourcesSheet(data.catalog) { showingSources = false }
+    peek?.let { place ->
+        AlertDialog(
+            onDismissRequest = { peek = null },
+            title = { Text(place.name) },
+            confirmButton = {
+                TextButton(onClick = { update(Endpoint.Destination, place) }) { Text("设为终点") }
+            },
+            dismissButton = {
+                TextButton(onClick = { update(Endpoint.Origin, place) }) { Text("设为起点") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun HomeHeader(info: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Surface(
+            Modifier.size(46.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = colors.primaryContainer,
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                BikeSymbol(Modifier.size(31.dp), colors.onPrimaryContainer)
+            }
+        }
+        Spacer(Modifier.width(11.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                "杭海骑行",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.6).sp,
+                lineHeight = 31.sp,
+            )
+            Text(
+                "公共自行车路线",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.onSurfaceVariant,
+            )
+        }
+        FilledTonalIconButton(onClick = info, modifier = Modifier.size(44.dp)) {
+            Icon(
+                Icons.Default.Info,
+                contentDescription = "数据来源和使用说明",
+                modifier = Modifier.size(21.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun TripPicker(
+    origin: Place,
+    destination: Place,
+    working: Boolean,
+    onSelect: (Endpoint) -> Unit,
+    onSwap: () -> Unit,
+    onPlan: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(shape = RoundedCornerShape(28.dp), color = colors.surface) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp)) {
+            Text(
+                "规划骑行",
+                Modifier.padding(start = 3.dp, bottom = 10.dp),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    EndpointRow(Endpoint.Origin, origin, true) { onSelect(Endpoint.Origin) }
+                    EndpointRow(Endpoint.Destination, destination, false) {
+                        onSelect(Endpoint.Destination)
+                    }
+                }
+                FilledTonalIconButton(
+                    onClick = onSwap,
+                    enabled = !working,
+                    modifier = Modifier.size(44.dp).semantics { contentDescription = "交换起点和终点" },
+                    shape = RoundedCornerShape(16.dp),
+                ) {
+                    Text("⇅", fontSize = 23.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Button(
+                onClick = onPlan,
+                enabled = !working,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
+                shape = RoundedCornerShape(17.dp),
+            ) {
+                if (working) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(if (working) "正在计算路线" else "规划路线", fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun EndpointRow(endpoint: Endpoint, station: Place, first: Boolean, clicked: () -> Unit) {
+    val tint = if (first) HangzhouGreen else HainingPurple
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = clicked,
+        shape =
+            if (first) RoundedCornerShape(16.dp, 16.dp, 6.dp, 6.dp)
+            else RoundedCornerShape(6.dp, 6.dp, 16.dp, 16.dp),
+        color = colors.surfaceContainer,
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "选择${endpoint.label}" },
+    ) {
+        Row(
+            Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(Modifier.size(29.dp), shape = CircleShape, color = tint) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        if (first) "起" else "终",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    endpoint.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                )
+                Text(
+                    station.name,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                null,
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun RouteCard(plan: Journey, start: () -> Unit) {
+    Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface) {
+        Column(
+            Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val title =
+                when {
+                    plan.legs.any { it.mode == TravelMode.Transfer } -> "跨城换骑"
+                    plan.legs.none { it.mode == TravelMode.Ride } -> "全程步行"
+                    else -> "同城骑行"
+                }
+            Text("$title · 约 ${plan.minutes} 分钟", style = MaterialTheme.typography.titleLarge)
+            Text("全程 ${formatDistance(plan.metres)} · 其中步行约 ${plan.walkMetres.toInt()} 米")
+            for (leg in plan.legs) {
+                HorizontalDivider()
+                Text(leg.title(), style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "${leg.from.name} → ${leg.to.name} · ${formatDistance(leg.path.metres)}",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Button(onClick = start, modifier = Modifier.fillMaxWidth()) { Text("开始导航") }
+        }
+    }
+}
+
+internal fun formatDistance(metres: Double): String =
+    if (metres >= 1000) String.format(Locale.ROOT, "%.1f 公里", metres / 1000)
+    else "${metres.toInt()} 米"
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlacePicker(
+    store: CityMap,
+    endpoint: Endpoint,
+    current: Place,
+    dismiss: () -> Unit,
+    onMap: () -> Unit,
+    select: (Place) -> Unit,
+) {
+    var query by rememberSaveable(endpoint) { mutableStateOf("") }
+    var city by rememberSaveable(endpoint) { mutableStateOf("全部") }
+    var results by remember { mutableStateOf(emptyList<MapPlace>()) }
+    var busy by remember { mutableStateOf(true) }
+    LaunchedEffect(store, query, city, current) {
+        busy = true
+        kotlinx.coroutines.delay(140)
+        results = withContext(Dispatchers.IO) { store.search(query, current.point, city) }
+        busy = false
+    }
+    ModalBottomSheet(
+        onDismissRequest = dismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().imePadding().padding(horizontal = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("选择${endpoint.label}", style = MaterialTheme.typography.headlineSmall)
+                TextButton(onClick = onMap) { Text("地图选点") }
+            }
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("搜地名、地址、站号、拼音或首字母") },
+                leadingIcon = { Icon(Icons.Default.Search, null) },
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (item in listOf("全部", "杭州", "海宁")) FilterChip(
+                    city == item,
+                    { city = item },
+                    { Text(item) },
+                )
+            }
+            if (busy) Text("正在查找…", Modifier.padding(10.dp))
+            else if (results.isEmpty()) Text("没有匹配地点，可在地图上选点", Modifier.padding(10.dp))
+            else
+                LazyColumn(Modifier.heightIn(max = 430.dp)) {
+                    items(results) { hit ->
+                        Surface(
+                            onClick = { select(hit.place) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.padding(vertical = 9.dp, horizontal = 6.dp)) {
+                                Text(hit.place.name, style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    listOf(hit.city, hit.category, hit.address)
+                                        .filter(String::isNotBlank)
+                                        .joinToString(" · "),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            Spacer(Modifier.height(10.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SourcesSheet(catalog: Catalog, close: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = close, shape = RoundedCornerShape(29.dp, 29.dp)) {
+        Column(
+            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(11.dp),
+        ) {
+            Text(
+                "离线数据",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            Text("本机缓存 ${catalog.stations.size} 个有效坐标点。杭州来自 2026 年 11 月公开底表，海宁来自 2023 年 7 月快照。")
+            Text("部分站点已经叮达样本核对。站点坐标按跨城样本估算对齐，临近道路的接入段和停车区域需以现场为准。")
+            Text(
+                "离线地图与地名覆盖杭州市及海宁市行政边界，来源为 2026-11-01 的 OpenStreetMap 数据。步行距离含选点和站点接入道路的估算。跨城换借使用南大街南。"
+            )
+            Text(
+                "骑行道路和地图 © OpenStreetMap contributors · ODbL 1.0\nopenstreetmap.org/copyright",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BikeSymbol(modifier: Modifier, tint: Color, stroke: Dp = 1.7.dp) {
+    Canvas(modifier) {
+        val scale = size.width / 36
+        fun p(x: Int, y: Int) = Offset(x * scale, y * scale)
+        val width = stroke.toPx()
+        drawCircle(tint, 5.5f * scale, p(8, 24), style = Stroke(width))
+        drawCircle(tint, 5.5f * scale, p(28, 24), style = Stroke(width))
+        listOf(
+                p(8, 24) to p(15, 13),
+                p(15, 13) to p(21, 24),
+                p(8, 24) to p(21, 24),
+                p(21, 24) to p(25, 11),
+                p(25, 11) to p(28, 24),
+                p(24, 11) to p(29, 11),
+                p(12, 13) to p(17, 13),
+            )
+            .forEach { (start, end) -> drawLine(tint, start, end, width, StrokeCap.Round) }
+    }
+}

@@ -1,0 +1,320 @@
+package cn.hanghai.bike
+
+import android.content.Context
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import java.text.Normalizer
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
+data class MapPlace(
+    val place: Place,
+    val city: String,
+    val category: String,
+    val address: String,
+    val priority: Int,
+)
+
+internal fun searchKey(text: String): String =
+    Normalizer.normalize(text, Normalizer.Form.NFKC).lowercase(Locale.ROOT).filter {
+        it.isLetterOrDigit()
+    }
+
+/** One insertion, deletion, substitution or adjacent transposition in a name fragment. */
+internal fun nearName(query: String, value: String): Boolean {
+    if (query.length < 2) return false
+    for (offset in value.indices) {
+        var i = 0
+        while (i < query.length && offset + i < value.length && query[i] == value[offset + i]) i++
+        if (i == query.length) return true
+        fun tail(skipQ: Int, skipV: Int) =
+            value.regionMatches(offset + i + skipV, query, i + skipQ, query.length - i - skipQ)
+        if (tail(1, 1) || (query.length > 2 && tail(1, 0)) || tail(0, 1)) return true
+        if (
+            i + 1 < query.length &&
+                offset + i + 1 < value.length &&
+                query[i] == value[offset + i + 1] &&
+                query[i + 1] == value[offset + i] &&
+                tail(2, 2)
+        )
+            return true
+    }
+    return false
+}
+
+private fun oneEdit(a: String, b: String): Boolean {
+    if (abs(a.length - b.length) > 1) return false
+    val i = (0 until minOf(a.length, b.length)).firstOrNull { a[it] != b[it] } ?: return true
+    return when {
+        a.length < b.length -> a.regionMatches(i, b, i + 1, a.length - i)
+        a.length > b.length -> a.regionMatches(i + 1, b, i, a.length - i - 1)
+        a.regionMatches(i + 1, b, i + 1, a.length - i - 1) -> true
+        else ->
+            i + 1 < a.length &&
+                a[i] == b[i + 1] &&
+                a[i + 1] == b[i] &&
+                a.regionMatches(i + 2, b, i + 2, a.length - i - 2)
+    }
+}
+
+class CityMap private constructor(private val db: SQLiteDatabase) {
+    private val columns =
+        "p.id,p.source,p.name,p.city,p.category,p.address,p.lon,p.lat,p.priority,p.aliases,p.roman"
+
+    private fun place(c: Cursor) =
+        MapPlace(
+            Place(
+                GeoPoint(c.getDouble(6), c.getDouble(7)),
+                c.getString(2),
+                c.getString(1).takeIf { it.startsWith("hz:") || it.startsWith("hn:") },
+            ),
+            c.getString(3),
+            c.getString(4),
+            c.getString(5),
+            c.getInt(8),
+        )
+
+    private val syllables by lazy {
+        buildMap {
+            db.rawQuery("SELECT ch,spelling FROM syllables", null).use { c ->
+                while (c.moveToNext()) put(c.getString(0).single(), c.getString(1))
+            }
+        }
+    }
+
+    private fun postings(token: String): IntArray =
+        db.rawQuery("SELECT postings FROM words WHERE gram=?", arrayOf(token)).use { c ->
+            if (!c.moveToFirst()) return@use IntArray(0)
+            val bytes = c.getBlob(0)
+            val ids = IntArray(bytes.count { it >= 0 })
+            var last = 0
+            var delta = 0
+            var shift = 0
+            var i = 0
+            for (byte in bytes) {
+                val v = byte.toInt() and 255
+                delta = delta or ((v and 127) shl shift)
+                if (v < 128) {
+                    last += delta
+                    ids[i++] = last
+                    delta = 0
+                    shift = 0
+                } else shift += 7
+            }
+            ids
+        }
+
+    suspend fun search(input: String, around: GeoPoint, filter: String): List<MapPlace> {
+        val original = searchKey(input).take(64)
+        val region = filter.takeUnless { it == "全部" }
+        if (original.isEmpty())
+            return labels(
+                    GeoBounds(around.lon - .12, around.lat - .1, around.lon + .12, around.lat + .1),
+                    100,
+                )
+                .filter { region == null || it.city == region }
+                .sortedBy { it.place.point.distanceTo(around) }
+                .take(30)
+
+        data class Hit(val value: MapPlace, val score: Int, val distance: Double)
+        val hits = HashMap<Int, Hit>()
+        val index = HashMap<String, IntArray>()
+        fun lookup(key: String) = index.getOrPut(key) { postings(key) }
+        val nearby by lazy {
+            val local = mutableListOf<Int>()
+            db.rawQuery(
+                    "SELECT id FROM places WHERE lon BETWEEN ? AND ? AND lat BETWEEN ? AND ? ORDER BY (lon-?)*(lon-?)+(lat-?)*(lat-?) LIMIT 600",
+                    arrayOf(
+                        (around.lon - .025).toString(),
+                        (around.lon + .025).toString(),
+                        (around.lat - .025).toString(),
+                        (around.lat + .025).toString(),
+                        around.lon.toString(),
+                        around.lon.toString(),
+                        around.lat.toString(),
+                        around.lat.toString(),
+                    ),
+                )
+                .use { c -> while (c.moveToNext()) local += c.getInt(0) }
+            local
+        }
+        suspend fun pass(q: String, regionName: String?, penalty: Int, fuzzy: Boolean) {
+            val latinQuery = q.map { syllables[it] ?: it.toString() }.joinToString("")
+            val ids = LinkedHashSet<Int>()
+            val queryForms = listOf(q, latinQuery).distinct()
+            for (term in queryForms) {
+                currentCoroutineContext().ensureActive()
+                if (term != q && q.length <= 2 && ids.size >= 128) continue
+                if (!fuzzy && term.length <= 2 && lookup(term).size > 3000) {
+                    val sql =
+                        "SELECT id FROM short_prefix WHERE gram=?" +
+                            if (regionName == null) "" else " AND city=?"
+                    db.rawQuery(sql, listOfNotNull(term, regionName).toTypedArray()).use { c ->
+                        while (c.moveToNext()) ids += c.getInt(0)
+                    }
+                    val all = lookup(term)
+                    for (id in nearby) if (all.binarySearch(id) >= 0) ids += id
+                    // Include non-prefix matches when the typed fragment is frequent.
+                    for (i in all.indices step (all.size / 600).coerceAtLeast(1)) ids += all[i]
+                    continue
+                }
+                val grams = (if (term.length <= 1) listOf(term) else term.windowed(2)).distinct()
+                if (!fuzzy) {
+                    val lists = grams.map(::lookup).sortedBy { it.size }
+                    val rest = lists.drop(1)
+                    for (id in lists.first()) if (rest.all { it.binarySearch(id) >= 0 }) ids += id
+                } else {
+                    val votes = HashMap<Int, Int>()
+                    val tokens =
+                        if (term.length <= 3) term.map { it.toString() }.distinct() else grams
+                    val minVotes = (tokens.size - 3).coerceAtLeast(1)
+                    for (gram in tokens) for (id in lookup(gram)) votes[id] = (votes[id] ?: 0) + 1
+                    ids.addAll(
+                        votes.entries
+                            .asSequence()
+                            .filter { it.value >= minVotes }
+                            .sortedByDescending { it.value }
+                            .take(2400)
+                            .map { it.key }
+                    )
+                }
+            }
+            val cityCondition = if (regionName == null) "" else " AND p.city=?"
+            val args = listOfNotNull(regionName).toTypedArray()
+            for (batch in ids.chunked(350)) {
+                currentCoroutineContext().ensureActive()
+                val sql =
+                    "SELECT $columns FROM places p WHERE p.id IN (${batch.joinToString(",")})$cityCondition"
+                db.rawQuery(sql, args).use { c ->
+                    while (c.moveToNext()) {
+                        val id = c.getInt(0)
+                        val aliases = c.getString(9).split('|')
+                        val latin = c.getString(10).split('|')
+                        val name = searchKey(c.getString(2))
+                        val score =
+                            penalty +
+                                when {
+                                    q == name -> 0
+                                    q in aliases -> 1
+                                    latinQuery in latin -> 2
+                                    name.startsWith(q) -> 3
+                                    aliases.any { it.startsWith(q) } -> 4
+                                    latin.any { it.startsWith(latinQuery) } -> 5
+                                    aliases.any { q in it } -> 6
+                                    latin.any { latinQuery in it } -> 7
+                                    fuzzy && q.length == name.length && oneEdit(q, name) -> 8
+                                    fuzzy && oneEdit(q, name) -> 9
+                                    fuzzy &&
+                                        (aliases.any { nearName(q, it) } ||
+                                            latin.any { nearName(latinQuery, it) }) -> 10
+                                    else -> continue
+                                }
+                        if (score < (hits[id]?.score ?: Int.MAX_VALUE)) {
+                            val value = place(c)
+                            hits[id] = Hit(value, score, value.place.point.distanceTo(around))
+                        }
+                    }
+                }
+            }
+        }
+        pass(original, region, 0, false)
+        val qualifier =
+            listOf("杭州市", "海宁市", "杭州", "海宁").firstOrNull {
+                original.startsWith(it) && original.length > it.length
+            }
+        val short = qualifier?.let { original.removePrefix(it) }
+        if (qualifier != null && short != null && (region == null || region == qualifier.take(2)))
+            pass(short, qualifier.take(2), 2, false)
+        if (hits.size < 10 && original.length >= 2 && !original.all(Char::isDigit))
+            pass(original, region, 0, true)
+        val exactStationNumber =
+            original.all(Char::isDigit) &&
+                hits.values.any { it.score <= 1 && it.value.place.stationId != null }
+        val result = mutableListOf<MapPlace>()
+        for (hit in
+            hits.values.sortedWith(
+                compareBy<Hit> { it.score }
+                    .thenByDescending { it.value.priority }
+                    .thenBy { it.distance }
+                    .thenBy { it.value.place.name.length }
+            )) {
+            if (exactStationNumber && (hit.value.place.stationId == null || hit.score > 1)) continue
+            if (
+                result.none {
+                    it.place.name == hit.value.place.name &&
+                        it.place.point.distanceTo(hit.value.place.point) < 55
+                }
+            )
+                result += hit.value
+            if (result.size >= 60) break
+        }
+        return result
+    }
+
+    fun labels(b: GeoBounds, limit: Int): List<MapPlace> {
+        val result = mutableListOf<MapPlace>()
+        db.rawQuery(
+                "SELECT $columns FROM places p WHERE lon BETWEEN ? AND ? AND lat BETWEEN ? AND ? ORDER BY priority DESC,id LIMIT ?",
+                arrayOf(
+                    b.west.toString(),
+                    b.east.toString(),
+                    b.south.toString(),
+                    b.north.toString(),
+                    limit.toString(),
+                ),
+            )
+            .use { c -> while (c.moveToNext()) result += place(c) }
+        return result
+    }
+
+    fun nameAt(p: GeoPoint): String? {
+        val b = GeoBounds(p.lon - .0004, p.lat - .0004, p.lon + .0004, p.lat + .0004)
+        return labels(b, 100)
+            .minByOrNull { it.place.point.distanceTo(p) }
+            ?.takeIf { it.place.point.distanceTo(p) < 30 }
+            ?.place
+            ?.name
+    }
+
+    fun geometry(b: GeoBounds, detail: Int, draw: (Int, ByteArray) -> Unit) {
+        fun tile(v: Double) = floor(v * 40).toInt().toString()
+        val geom = if (detail <= 2) "coalesce(f.coarse,f.geom)" else "f.geom"
+        db.rawQuery(
+                "SELECT f.kind,$geom FROM features f WHERE f.rowid IN (SELECT id FROM tiles WHERE x BETWEEN ? AND ? AND y BETWEEN ? AND ? AND detail<=?) AND f.west<=? AND f.east>=? AND f.south<=? AND f.north>=?",
+                arrayOf(
+                    tile(b.west),
+                    tile(b.east),
+                    tile(b.south),
+                    tile(b.north),
+                    detail.toString(),
+                    b.east.toString(),
+                    b.west.toString(),
+                    b.north.toString(),
+                    b.south.toString(),
+                ),
+            )
+            .use { c ->
+                while (c.moveToNext()) {
+                    if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                    draw(c.getInt(0), c.getBlob(1))
+                }
+            }
+    }
+
+    companion object {
+        @Synchronized
+        fun open(context: Context): CityMap {
+            val file = cachedAsset(context, "cities.sqlite")
+            return CityMap(
+                SQLiteDatabase.openDatabase(
+                    file.path,
+                    null,
+                    SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+                )
+            )
+        }
+    }
+}

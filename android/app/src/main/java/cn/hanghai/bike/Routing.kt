@@ -1,0 +1,223 @@
+package cn.hanghai.bike
+
+import android.content.res.AssetManager
+import java.util.PriorityQueue
+import kotlin.math.hypot
+
+const val METRES_PER_LON = 96_200.0
+const val METRES_PER_LAT = 110_850.0
+
+data class GeoPoint(val lon: Double, val lat: Double) {
+    fun distanceTo(other: GeoPoint): Double =
+        hypot((lon - other.lon) * METRES_PER_LON, (lat - other.lat) * METRES_PER_LAT)
+}
+
+data class Station(
+    val id: String,
+    val name: String,
+    val city: String,
+    val point: GeoPoint,
+    val number: String?,
+    val checked: Boolean,
+    val date: String,
+    val address: String,
+    val inactive: Boolean,
+) {
+    val displayName: String
+        get() =
+            when (id) {
+                "hn:500000239" -> "海宁高铁西站 B"
+                "hn:500000240" -> "海宁高铁西站 A"
+                "hn:500000317" -> "南大街南（海宁侧）"
+                else -> name
+            }
+
+    fun matches(query: String): Boolean =
+        displayName.contains(query, true) ||
+            name.contains(query, true) ||
+            number.orEmpty().contains(query, true) ||
+            address.contains(query, true)
+}
+
+class Catalog
+private constructor(
+    val stations: List<Station>,
+    val transfer: Pair<Station, Station>,
+    val example: Pair<Station, Station>,
+) {
+    val byId = stations.associateBy(Station::id)
+
+    companion object {
+        fun load(assets: AssetManager): Catalog {
+            val input = java.nio.ByteBuffer.wrap(assets.open("stations.idx").use { it.readBytes() })
+            require(input.int == 0x48535431)
+            fun text(): String = ByteArray(input.int).also(input::get).decodeToString()
+            val stations =
+                List(input.int) {
+                    val id = text()
+                    val name = text()
+                    val city = text()
+                    val number = text().ifEmpty { null }
+                    val date = text()
+                    val address = text()
+                    Station(
+                        id,
+                        name,
+                        city,
+                        GeoPoint(input.double, input.double),
+                        number,
+                        input.get().toInt() != 0,
+                        date,
+                        address,
+                        input.get().toInt() != 0,
+                    )
+                }
+            val byId = stations.associateBy(Station::id)
+            fun pair() = byId.getValue(text()) to byId.getValue(text())
+            return Catalog(stations, pair(), pair())
+        }
+    }
+}
+
+data class GeoBounds(val west: Double, val south: Double, val east: Double, val north: Double) {
+    fun contains(point: GeoPoint) = point.lon in west..east && point.lat in south..north
+
+    companion object {
+        fun enclosing(points: List<GeoPoint>): GeoBounds =
+            GeoBounds(
+                points.minOf { it.lon },
+                points.minOf { it.lat },
+                points.maxOf { it.lon },
+                points.maxOf { it.lat },
+            )
+    }
+}
+
+data class RidePath(val points: List<GeoPoint>, val metres: Double)
+
+class RoadNetwork private constructor(private val graph: IndexedGraph) {
+    private data class QueueItem(val node: Int, val score: Double, val cost: Double)
+
+    private fun point(id: Int) = graph.point(id)
+
+    private fun distance(a: Int, b: Int) = point(a).distanceTo(point(b))
+
+    fun ride(origin: GeoPoint, destination: GeoPoint): RidePath? {
+        val starts = graph.nearest(origin, 260.0, 5)
+        val finishes = graph.nearest(destination, 260.0, 5).associate { it.node to it.gap }
+        if (starts.isEmpty() || finishes.isEmpty()) return null
+
+        val costs = DoubleArray(graph.nodeCount) { Double.POSITIVE_INFINITY }
+        val previous = IntArray(graph.nodeCount) { -1 }
+        val queue = PriorityQueue(compareBy(QueueItem::score))
+        for (start in starts) {
+            val cost = start.gap * 3.0
+            costs[start.node] = cost
+            queue.add(QueueItem(start.node, cost + point(start.node).distanceTo(destination), cost))
+        }
+
+        val weights = doubleArrayOf(1.0, 1.0, 1.10, 1.35, 1.48)
+        var best = Double.POSITIVE_INFINITY
+        var end = -1
+        while (queue.isNotEmpty()) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            val item = queue.remove()
+            if (item.score >= best) break
+            if (item.cost != costs[item.node]) continue
+            val finishGap = finishes[item.node]
+            if (finishGap != null && item.cost + finishGap * 3.0 < best) {
+                best = item.cost + finishGap * 3.0
+                end = item.node
+            }
+            for (edge in graph.edgeStart(item.node) until graph.edgeStart(item.node + 1)) {
+                val packed = graph.edge(edge)
+                val candidate = packed ushr 3
+                val cost = item.cost + distance(item.node, candidate) * weights[packed and 7]
+                if (cost < costs[candidate]) {
+                    costs[candidate] = cost
+                    previous[candidate] = item.node
+                    queue.add(
+                        QueueItem(candidate, cost + point(candidate).distanceTo(destination), cost)
+                    )
+                }
+            }
+        }
+        if (end < 0) return null
+        val points = ArrayList<GeoPoint>()
+        var node = end
+        var length = 0.0
+        while (node != -1) {
+            points.add(point(node))
+            val parent = previous[node]
+            if (parent != -1) length += distance(node, parent)
+            node = parent
+        }
+        points.reverse()
+        return RidePath(points, length)
+    }
+
+    companion object {
+        fun load(context: android.content.Context) =
+            RoadNetwork(IndexedGraph(IndexedGraph.map(context, "network.bin"), 0x48424332))
+
+        fun load(assets: AssetManager) =
+            RoadNetwork(
+                IndexedGraph(
+                    java.nio.ByteBuffer.wrap(assets.open("network.bin").use { it.readBytes() }),
+                    0x48424332,
+                )
+            )
+    }
+}
+
+data class RouteLeg(val from: Station, val to: Station, val ride: RidePath?) {
+    val metres: Double
+        get() =
+            ride?.let {
+                it.metres +
+                    from.point.distanceTo(it.points.first()) +
+                    to.point.distanceTo(it.points.last())
+            } ?: from.point.distanceTo(to.point)
+}
+
+data class RoutePlan(val origin: Station, val destination: Station, val legs: List<RouteLeg>) {
+    val transfer = legs.firstOrNull { it.ride == null }
+    val metres = legs.sumOf(RouteLeg::metres)
+    val minutes =
+        ((legs.sumOf { it.ride?.let { route -> route.metres / 235.0 } ?: 0.0 }) +
+                if (transfer != null) 4 else 0)
+            .toInt()
+            .coerceAtLeast(1)
+    val points =
+        listOf(origin.point, destination.point) +
+            legs.flatMap { leg ->
+                listOf(leg.from.point) + leg.ride?.points.orEmpty() + leg.to.point
+            }
+}
+
+class Planner(private val catalog: Catalog, private val roads: RoadNetwork) {
+    fun plan(origin: Station, destination: Station): RoutePlan {
+        check(origin.id != destination.id) { "请选择两个不同的站点" }
+        check(!origin.inactive && !destination.inactive) { "起点或终点在底表中标为停用" }
+        fun bike(from: Station, to: Station) =
+            RouteLeg(
+                from,
+                to,
+                checkNotNull(roads.ride(from.point, to.point)) {
+                    "「${from.displayName}」到「${to.displayName}」暂无可连通的离线骑行道路"
+                },
+            )
+        if (origin.city == destination.city)
+            return RoutePlan(origin, destination, listOf(bike(origin, destination)))
+
+        val (before, after) =
+            if (origin.city == catalog.transfer.first.city) catalog.transfer
+            else catalog.transfer.second to catalog.transfer.first
+        val legs = buildList {
+            if (origin.id != before.id) add(bike(origin, before))
+            add(RouteLeg(before, after, null))
+            if (destination.id != after.id) add(bike(after, destination))
+        }
+        return RoutePlan(origin, destination, legs)
+    }
+}

@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">杭海骑行</string>
+    <style name="Theme.HangHaiBike" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowBackground">#F2F5EF</item>
+        <item name="android:colorAccent">#136B54</item>
+    </style>
+</resources>

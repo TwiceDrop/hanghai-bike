@@ -1,0 +1,49 @@
+# 杭海骑行
+
+Android 8.0 及以上可离线浏览杭州、海宁，搜索地点，规划公共自行车行程。首次打开会从安装包解压地图和路网。导航需要前台精确定位权限。
+
+## 查地点、选起终点
+
+点起点或终点，可输入中文片段、别名、地址、站号、全拼或拼音首字母，也可以选择「地图选点」。例如输入 `ling yin si`、`lys` 或 `灵隐伺` 可找到杭州的「灵隐寺」。同名地点可按杭州、海宁筛选。地图上未收录专名的位置仍可选取，使用邻近名称或显示经纬度。
+
+2026-11-01 离线底图按杭州和海宁两市行政边界裁剪，含道路、水系、建筑、绿地和地名。地点索引有杭州 147,727 条、海宁 17,693 条，含公共自行车站。OSM 记录有专名时保留名称和可用别名。仅有类型的设施用类别和地址或坐标标示。覆盖程度取决于制图者已录入的数据。
+
+## 骑行与步行
+
+从自由选定的起点沿步行路网寻找可达的借车点，还车后再步行到终点。跨运营区域时经南大街南还车、步行换借。路线卡显示每段距离和步行总量。例如默认行程中，约步行 145 米借车、175 米换骑、283 米到终点。站点到附近路网的接入距离为估算，无可达站点时会提示调整选点。点「开始导航」可使用前台 GPS 查看剩余距离、下一转向、偏航及到达提示。
+
+应用向 Android 请求当前分辨率下的高刷新率，包括兼容设备的 120 Hz 模式，实际刷新率由设备与系统设置决定。
+
+## 数据
+
+- 杭州缓存 6,846 个有效坐标点，来自 2026 年 11 月市数据开放平台。
+- 海宁缓存 1,108 个有效坐标点，来自 2023 年 7 月公开快照。界面会标出已通过叮达样本核对的记录。
+- 南大街南海宁侧使用 2023 年底表网点 `500000317`。仅把这处有两侧记录的换乘点加入路线计算，现场停放标线和通行动线仍待核验。
+- 站点文件保留原始经纬度和坐标代码。底表未解释编号含义，当前用南大街南两侧的坐标差推断代码 1 为 BD-09、代码 2 为 GCJ-02，并估算对齐到路网。应用将接入路网的部分用虚线表示。其它代码的点保留原位置。
+- 骑行道路考虑地图中已标出的自行车出入权限、单行和路面类型。步行路网独立处理步行道、台阶和步行通行限制。数据源覆盖的原始记录含历史站点。
+
+站点来源为 [杭州市公共数据平台](https://data.hangzhou.gov.cn/dop/tpl/dataOpen/dataDetail.html?source_id=84327&source_type=DATA&source_type_str=A) 与 [浙江数据开放平台海宁目录](https://data.zjzwfw.gov.cn/dopServer/#/dataCatalogDetail?id=lrT40gzBxnRPYbUfRAa90g%3D%3D)。
+
+地图与路网使用 [Geofabrik 2026-11-01 浙江切片](https://download.geofabrik.de/asia/china/zhejiang/zhejiang-261101.osm.pbf)。数据 © OpenStreetMap contributors，按 [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) 提供。派生数据库位于 `app/src/main/assets/`，包括 `cities.sqlite.gz`、`network.bin.gz` 和 `streets.walkmap.gz`，按同一 ODbL 许可提供。[OpenStreetMap 版权](https://www.openstreetmap.org/copyright)
+
+## 构建
+
+在此目录配置 JDK 17、Android SDK 36，运行以下命令。Windows 可使用 `gradlew.bat`。
+
+```sh
+./gradlew :app:assembleDebug
+./gradlew :app:connectedDebugAndroidTest
+```
+
+APK 输出到 `app/build/outputs/apk/debug/app-debug.apk`。第二条命令需要已连接的设备或模拟器，覆盖离线地点搜索、门到门行程及导航提示。
+
+## 重新生成离线数据
+
+构建 APK 直接使用已打包的数据。更新数据时使用 Python 3.12，安装 `osmium`、`pypinyin` 和 `shapely>=2`。将 `CATALOG` 指向交接包内的 `outputs/叮达出行点位_20261122`，`PBF` 指向浙江省的 OSM PBF，在本目录执行以下命令。
+
+```sh
+assets=app/src/main/assets
+python tools/build_offline_data.py --catalog "$CATALOG" --osm "$PBF" --out "$assets"
+python tools/build_walking_data.py "$PBF" "$assets/streets.walkmap.gz"
+python tools/build_city_map.py "$PBF" "$assets/stations.json" "$assets/cities.sqlite.gz"
+```
