@@ -8,8 +8,10 @@ class WalkNetwork(data: ByteBuffer) {
 
     private data class Visit(val node: Int, val distance: Double, val score: Double)
 
-    fun path(from: GeoPoint, to: GeoPoint): RidePath? {
+    @JvmOverloads
+    fun path(from: GeoPoint, to: GeoPoint, maxMetres: Double = 5000.0): RidePath? {
         if (from == to) return RidePath(listOf(from), 0.0)
+        if (from.distanceTo(to) > maxMetres) return null
         val start = graph.nearest(from, 120.0, 1).firstOrNull()?.node ?: return null
         val end = graph.nearest(to, 120.0, 1).firstOrNull()?.node ?: return null
         val endPoint = graph.point(end)
@@ -42,7 +44,7 @@ class WalkNetwork(data: ByteBuffer) {
                 val cost = visit.distance + p.distanceTo(q)
                 val score = cost + q.distanceTo(endPoint)
                 // Only search local access walks. Large detours are unsuitable station connections.
-                if (score <= 5_000 && cost < (costs[next] ?: Double.POSITIVE_INFINITY)) {
+                if (score <= maxMetres && cost < (costs[next] ?: Double.POSITIVE_INFINITY)) {
                     costs[next] = cost
                     previous[next] = visit.node
                     queue.add(Visit(next, cost, score))

@@ -73,6 +73,43 @@ class OfflineJourneyTest {
     }
 
     @Test
+    fun overviewCountsEveryActiveStationAndSkipsStreetQueries() {
+        val catalog = Catalog.load(context.assets)
+        val overview = StationOverview(catalog.stations)
+        val markers = overview.visible(overview.bounds, 16_000.0)
+        assertEquals(catalog.stations.count { !it.inactive }, markers.sumOf { it.count })
+        assertTrue("Full extent drew ${markers.size} markers", markers.size < 100)
+        assertNull(LayerKey.forStreetView(markers.first().centre, 120_000.0, .65))
+        assertNotNull(LayerKey.forStreetView(markers.first().centre, 1000.0, .65))
+        val allIds = overview.visible(overview.bounds, 0.0).flatMap { it.members }.map { it.id }
+        assertEquals(overview.active.map(Station::id).toSet(), allIds.toSet())
+        assertEquals(overview.active.size, allIds.size)
+    }
+
+    @Test
+    fun remoteDestinationStillHasAnActiveReturnStation() {
+        val catalog = Catalog.load(context.assets)
+        val planner =
+            JourneyPlanner(
+                catalog,
+                Planner(catalog, RoadNetwork.load(context)),
+                WalkNetwork.load(context),
+            )
+        val end = Place(GeoPoint(119.02, 29.60), "千岛湖附近")
+        val nearest =
+            catalog.stations.filterNot(Station::inactive).minBy { it.point.distanceTo(end.point) }
+        val route = planner.plan(catalog.transfer.second.asPlace(), end)
+        assertEquals(nearest.id, route.returnStation.id)
+        assertTrue(route.returnStation.point.distanceTo(end.point) > 12_000)
+        assertTrue(route.hasEstimates)
+        assertEquals(nearest.id, route.legs.last().from.stationId)
+        assertTrue(route.legs.last().path.straightLine)
+        assertEquals(end, route.legs.last().to)
+        assertEquals(nearest.id, route.legs.last { it.mode == TravelMode.Ride }.to.stationId)
+        assertEquals(nearest.id, planner.plan(end, end).returnStation.id)
+    }
+
+    @Test
     fun amapBikeUriUsesCorrectDatumAndEncodesNames() {
         val from = Place(GeoPoint(120.2950, 30.4244), "借车 A&B", "hz:1")
         val to = Place(GeoPoint(120.3880, 30.4428), "还车#2 + 西", "hz:2")

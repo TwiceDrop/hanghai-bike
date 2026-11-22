@@ -20,7 +20,13 @@ data class JourneyLeg(
     val city: String = "",
 )
 
-data class Journey(val origin: Place, val destination: Place, val legs: List<JourneyLeg>) {
+data class Journey(
+    val origin: Place,
+    val destination: Place,
+    val returnStation: Station,
+    val legs: List<JourneyLeg>,
+) {
+    val hasEstimates = legs.any { it.path.straightLine }
     val metres = legs.sumOf { it.path.metres }
     val walkMetres = legs.filter { it.mode != TravelMode.Ride }.sumOf { it.path.metres }
     val minutes =
@@ -41,94 +47,76 @@ class JourneyPlanner(
 ) {
     private data class Access(val station: Station, val walk: RidePath)
 
-    private fun options(place: Place, leaving: Boolean): List<Access> {
+    private val active = catalog.stations.filterNot(Station::inactive)
+
+    private fun access(place: Place, leaving: Boolean): Access {
         val exact = place.stationId?.let(catalog.byId::get)
         if (exact != null && !exact.inactive)
-            return listOf(Access(exact, RidePath(listOf(place.point), 0.0)))
-        val nearby =
-            catalog.stations
-                .asSequence()
-                .filterNot(Station::inactive)
-                .map { it to it.point.distanceTo(place.point) }
-                .filter { it.second <= 3000 }
-                .sortedBy { it.second }
-        val best = mutableListOf<Access>()
-        for ((station, direct) in nearby) {
-            if (best.size == 3 && direct >= best.last().walk.metres) break
+            return Access(exact, RidePath(listOf(place.point), 0.0))
+
+        val nearest = active.map { it to it.point.distanceTo(place.point) }.sortedBy { it.second }
+        val first = nearest.first()
+        var best: Access? = null
+        // Prefer an actual pedestrian route. Bound graph work even for a pin on an island or
+        // outside the map.
+        for ((station, direct) in nearest.take(32)) {
+            if (direct >= (best?.walk?.metres ?: Double.POSITIVE_INFINITY) || direct > 12_000) break
+            val limit = (direct * 1.8 + 1500).coerceIn(5000.0, 18_000.0)
             val route =
-                if (leaving) walks.path(place.point, station.point)
-                else walks.path(station.point, place.point)
-            if (route != null) {
-                best.add(Access(station, route))
-                best.sortBy { it.walk.metres }
-                if (best.size > 3) best.removeAt(3)
-            }
+                if (leaving) walks.path(place.point, station.point, limit)
+                else walks.path(station.point, place.point, limit)
+            if (route != null && route.metres < (best?.walk?.metres ?: Double.POSITIVE_INFINITY))
+                best = Access(station, route)
         }
         return best
+            ?: Access(
+                first.first,
+                if (leaving) RidePath.unverified(place.point, first.first.point)
+                else RidePath.unverified(first.first.point, place.point),
+            )
     }
 
     fun plan(origin: Place, destination: Place): Journey {
-        check(origin.point.distanceTo(destination.point) >= 1.0) { "起点和终点重合，请重新选点" }
-        val starts = options(origin, true)
-        check(starts.isNotEmpty()) { "起点附近未找到步行可达的借车点，请在覆盖区内调整起点" }
-        val ends = options(destination, false)
-        check(ends.isNotEmpty()) { "终点附近未找到步行可达的还车点，请在覆盖区内调整终点" }
-        val pairs =
-            starts
-                .flatMap { s -> ends.map { e -> s to e } }
-                .sortedBy { (s, e) -> s.walk.metres + e.walk.metres }
-        for ((start, end) in pairs) {
-            val legs = mutableListOf<JourneyLeg>()
-            if (start.station == end.station) {
-                val direct = walks.path(origin.point, destination.point) ?: continue
-                return Journey(
-                    origin,
-                    destination,
-                    listOf(JourneyLeg(origin, destination, TravelMode.Walk, direct)),
-                )
-            }
-            val rides =
-                try {
-                    bikes.plan(start.station, end.station)
-                } catch (_: IllegalStateException) {
-                    continue
-                }
-            if (start.walk.metres > 0)
-                legs += JourneyLeg(origin, start.station.asPlace(), TravelMode.Walk, start.walk)
-            var connected = true
-            for (leg in rides.legs) {
-                val ride = leg.ride
-                if (ride != null) {
-                    val path = listOf(leg.from.point) + ride.points + leg.to.point
-                    legs +=
-                        JourneyLeg(
-                            leg.from.asPlace(),
-                            leg.to.asPlace(),
-                            TravelMode.Ride,
-                            RidePath(path, leg.metres),
-                            leg.from.city,
-                        )
-                } else {
-                    val transfer = walks.path(leg.from.point, leg.to.point)
-                    if (transfer == null) {
-                        connected = false
-                        break
-                    }
-                    legs +=
-                        JourneyLeg(
-                            leg.from.asPlace(),
-                            leg.to.asPlace(),
-                            TravelMode.Transfer,
-                            transfer,
-                        )
-                }
-            }
-            if (!connected) continue
-            if (end.walk.metres > 0)
-                legs += JourneyLeg(end.station.asPlace(), destination, TravelMode.Walk, end.walk)
-            return Journey(origin, destination, legs)
+        val end = access(destination, false)
+        if (origin.point.distanceTo(destination.point) < 1)
+            return Journey(origin, destination, end.station, emptyList())
+        val start = access(origin, true)
+        if (start.station.id == end.station.id) {
+            val direct =
+                walks.path(origin.point, destination.point)
+                    ?: RidePath.unverified(origin.point, destination.point)
+            return Journey(
+                origin,
+                destination,
+                end.station,
+                listOf(JourneyLeg(origin, destination, TravelMode.Walk, direct)),
+            )
         }
-        error("附近站点之间没有连通的离线路线，请调整起点或终点")
+
+        val legs = buildList {
+            if (start.walk.metres > 0)
+                add(JourneyLeg(origin, start.station.asPlace(), TravelMode.Walk, start.walk))
+            val rides = bikes.plan(start.station, end.station, allowEstimates = true)
+            for (leg in rides.legs) {
+                val from = leg.from.asPlace()
+                val to = leg.to.asPlace()
+                val ride = leg.ride
+                if (ride == null) {
+                    val transfer =
+                        walks.path(from.point, to.point)
+                            ?: RidePath.unverified(from.point, to.point)
+                    add(JourneyLeg(from, to, TravelMode.Transfer, transfer))
+                } else {
+                    val path =
+                        if (ride.straightLine) ride
+                        else RidePath(listOf(from.point) + ride.points + to.point, leg.metres)
+                    add(JourneyLeg(from, to, TravelMode.Ride, path, leg.from.city))
+                }
+            }
+            if (end.walk.metres > 0)
+                add(JourneyLeg(end.station.asPlace(), destination, TravelMode.Walk, end.walk))
+        }
+        return Journey(origin, destination, end.station, legs)
     }
 }
 

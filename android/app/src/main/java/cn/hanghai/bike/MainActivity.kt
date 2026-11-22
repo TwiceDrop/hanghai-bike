@@ -127,6 +127,7 @@ private val Dark =
 
 private class BikeData(private val context: android.content.Context) {
     val catalog = Catalog.load(context.assets)
+    val stationOverview = StationOverview(catalog.stations)
     val map = CityMap.open(context)
     val planner by lazy {
         JourneyPlanner(
@@ -271,13 +272,11 @@ private fun BikeHome(data: BikeData) {
     var tapped by remember { mutableStateOf<GeoPoint?>(null) }
     var peek by remember { mutableStateOf<Place?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
-    var mapExpanded by rememberSaveable { mutableStateOf(false) }
     var launchError by remember { mutableStateOf<String?>(null) }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val scroll = rememberScrollState()
 
     fun openRide(leg: JourneyLeg) {
-        mapExpanded = false
         picking = null
         launchError = openAmapRide(context, leg)
     }
@@ -337,25 +336,28 @@ private fun BikeHome(data: BikeData) {
         contentAlignment = Alignment.TopCenter,
     ) {
         val mapHeight =
-            if (picking != null) (maxHeight * .50f) else if (maxHeight < 690.dp) 238.dp else 300.dp
+            if (picking != null) maxHeight * .50f else (maxHeight * .31f).coerceIn(160.dp, 250.dp)
         Column(Modifier.widthIn(max = 650.dp).fillMaxSize().padding(horizontal = 15.dp)) {
             HomeHeader { showingSources = true }
             Column(
                 Modifier.weight(1f).verticalScroll(scroll).padding(bottom = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (picking != null || mapExpanded) {
-                    RouteMap(
-                        data.map,
-                        data.catalog.stations,
-                        origin,
-                        destination,
-                        plan,
-                        { tapped = it },
-                        Modifier.fillMaxWidth().height(mapHeight),
-                        picking?.label,
-                    )
-                }
+                RouteMap(
+                    data.map,
+                    data.stationOverview,
+                    origin,
+                    destination,
+                    plan,
+                    { tapped = it },
+                    { station ->
+                        val place = station.asPlace()
+                        val endpoint = picking
+                        if (endpoint == null) peek = place else update(endpoint, place)
+                    },
+                    Modifier.fillMaxWidth().height(mapHeight),
+                    picking?.label,
+                )
                 if (picking != null) TextButton(onClick = { picking = null }) { Text("取消地图选点") }
                 TripPicker(
                     origin,
@@ -386,10 +388,6 @@ private fun BikeHome(data: BikeData) {
                     hasRide = plan?.legs?.any { it.mode == TravelMode.Ride },
                 )
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (picking == null)
-                    TextButton(onClick = { mapExpanded = !mapExpanded }) {
-                        Text(if (mapExpanded) "收起离线地图" else "查看离线地图")
-                    }
                 plan?.let { result -> RouteCard(result, ::openRide) }
             }
         }
@@ -420,6 +418,18 @@ private fun BikeHome(data: BikeData) {
         AlertDialog(
             onDismissRequest = { peek = null },
             title = { Text(place.name) },
+            text = {
+                val station = place.stationId?.let(data.catalog.byId::get)
+                if (station != null)
+                    Text(
+                        listOfNotNull(
+                                station.city,
+                                station.number,
+                                station.address.takeIf(String::isNotBlank),
+                            )
+                            .joinToString(" · ")
+                    )
+            },
             confirmButton = {
                 TextButton(onClick = { update(Endpoint.Destination, place) }) { Text("设为终点") }
             },
@@ -597,13 +607,31 @@ private fun RouteCard(plan: Journey, openRide: (JourneyLeg) -> Unit) {
                     plan.legs.none { it.mode == TravelMode.Ride } -> "全程步行"
                     else -> "同城骑行"
                 }
-            Text("$title · 约 ${plan.minutes} 分钟", style = MaterialTheme.typography.titleLarge)
-            Text("全程 ${formatDistance(plan.metres)} · 其中步行约 ${plan.walkMetres.toInt()} 米")
+            Text(
+                when {
+                    plan.legs.isEmpty() -> "起终点重合"
+                    plan.hasEstimates -> title
+                    else -> "$title · 约 ${plan.minutes} 分钟"
+                },
+                style = MaterialTheme.typography.titleLarge,
+            )
+            Text("还车点 · ${plan.returnStation.displayName}", fontWeight = FontWeight.SemiBold)
+            Text(
+                listOf(plan.returnStation.city, plan.returnStation.address)
+                    .filter(String::isNotBlank)
+                    .joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (plan.hasEstimates) Text("部分路段仅有直线距离，实际里程以导航为准。")
+            else if (plan.legs.isNotEmpty())
+                Text("全程 ${formatDistance(plan.metres)} · 其中步行约 ${plan.walkMetres.toInt()} 米")
             for (leg in plan.legs) {
                 HorizontalDivider()
                 Text(leg.title(), style = MaterialTheme.typography.titleMedium)
+                val distance = formatDistance(leg.path.metres)
+                val distanceLabel = if (leg.path.straightLine) "直线 $distance" else distance
                 Text(
-                    "${leg.from.name} → ${leg.to.name} · ${formatDistance(leg.path.metres)}",
+                    "${leg.from.name} → ${leg.to.name} · $distanceLabel",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (leg.mode == TravelMode.Ride) {

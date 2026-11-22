@@ -93,7 +93,14 @@ data class GeoBounds(val west: Double, val south: Double, val east: Double, val 
     }
 }
 
-data class RidePath(val points: List<GeoPoint>, val metres: Double)
+data class RidePath
+@JvmOverloads
+constructor(val points: List<GeoPoint>, val metres: Double, val straightLine: Boolean = false) {
+    companion object {
+        fun unverified(from: GeoPoint, to: GeoPoint) =
+            RidePath(listOf(from, to), from.distanceTo(to), straightLine = true)
+    }
+}
 
 class RoadNetwork private constructor(private val graph: IndexedGraph) {
     private data class QueueItem(val node: Int, val score: Double, val cost: Double)
@@ -108,7 +115,8 @@ class RoadNetwork private constructor(private val graph: IndexedGraph) {
 
     private fun distance(a: Int, b: Int) = point(a).distanceTo(point(b))
 
-    fun ride(origin: GeoPoint, destination: GeoPoint): RidePath? {
+    @JvmOverloads
+    fun ride(origin: GeoPoint, destination: GeoPoint, maxVisited: Int = Int.MAX_VALUE): RidePath? {
         val starts = graph.nearest(origin, 260.0, 5)
         val finishes = graph.nearest(destination, 260.0, 5).associate { it.node to it.gap }
         if (starts.isEmpty() || finishes.isEmpty()) return null
@@ -128,11 +136,13 @@ class RoadNetwork private constructor(private val graph: IndexedGraph) {
         val weights = doubleArrayOf(1.0, 1.0, 1.10, 1.35, 1.48)
         var best = Double.POSITIVE_INFINITY
         var end = -1
+        var visited = 0
         while (queue.isNotEmpty()) {
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
             val item = queue.remove()
             if (item.score >= best) break
             if (item.cost != page(item.node).costs[item.node and 1023]) continue
+            if (++visited > maxVisited) return null
             val finishGap = finishes[item.node]
             if (finishGap != null && item.cost + finishGap * 3.0 < best) {
                 best = item.cost + finishGap * 3.0
@@ -207,16 +217,18 @@ data class RoutePlan(val origin: Station, val destination: Station, val legs: Li
 }
 
 class Planner(private val catalog: Catalog, private val roads: RoadNetwork) {
-    fun plan(origin: Station, destination: Station): RoutePlan {
+    @JvmOverloads
+    fun plan(origin: Station, destination: Station, allowEstimates: Boolean = false): RoutePlan {
         check(origin.id != destination.id) { "请选择两个不同的站点" }
         check(!origin.inactive && !destination.inactive) { "起点或终点在底表中标为停用" }
         fun bike(from: Station, to: Station) =
             RouteLeg(
                 from,
                 to,
-                checkNotNull(roads.ride(from.point, to.point)) {
-                    "「${from.displayName}」到「${to.displayName}」暂无可连通的离线骑行道路"
-                },
+                roads.ride(from.point, to.point, if (allowEstimates) 80_000 else Int.MAX_VALUE)
+                    ?: if (allowEstimates) {
+                        RidePath.unverified(from.point, to.point)
+                    } else error("「${from.displayName}」到「${to.displayName}」暂无可连通的离线骑行道路"),
             )
         if (origin.city == destination.city)
             return RoutePlan(origin, destination, listOf(bike(origin, destination)))

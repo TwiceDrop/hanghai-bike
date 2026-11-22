@@ -4,8 +4,10 @@ import android.app.Activity
 import android.app.Instrumentation.ActivityMonitor
 import android.app.Instrumentation.ActivityResult
 import android.content.Intent
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -24,19 +26,23 @@ class AmapHandoffTest {
     fun planningButtonOpensFirstRideDirectly() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val outgoing = LinkedBlockingQueue<Intent>()
-        val monitor = object : ActivityMonitor() {
-            override fun onStartActivity(intent: Intent): ActivityResult? {
-                if (intent.`package` != "com.autonavi.minimap") return null
-                outgoing.add(Intent(intent))
-                return ActivityResult(Activity.RESULT_OK, null)
+        val monitor =
+            object : ActivityMonitor() {
+                override fun onStartActivity(intent: Intent): ActivityResult? {
+                    if (intent.`package` != "com.autonavi.minimap") return null
+                    outgoing.add(Intent(intent))
+                    return ActivityResult(Activity.RESULT_OK, null)
+                }
             }
-        }
         instrumentation.addMonitor(monitor)
         try {
             val label = "规划并打开高德"
             ui.waitUntil(timeoutMillis = 120_000) {
                 ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()
             }
+            ui.onNodeWithContentDescription("还车点地图，共 7946 个站，点数字放大").assertIsDisplayed()
+            ui.onNodeWithContentDescription("放大地图").performClick()
+            ui.onNodeWithContentDescription("查看全部还车点").performClick()
             ui.onNodeWithText(label).performClick()
             ui.waitUntil(timeoutMillis = 180_000) { outgoing.isNotEmpty() }
             val uri = outgoing.remove().data

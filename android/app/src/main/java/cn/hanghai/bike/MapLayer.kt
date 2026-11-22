@@ -14,7 +14,8 @@ import kotlin.math.pow
 
 internal data class LayerKey(val centre: GeoPoint, val bounds: GeoBounds, val detail: Int) {
     companion object {
-        fun forView(centre: GeoPoint, width: Double, ratio: Double): LayerKey {
+        fun forStreetView(centre: GeoPoint, width: Double, ratio: Double): LayerKey? {
+            if (width >= 18_000 || ratio <= 0.0) return null
             val bucket = 2.0.pow(floor(ln(width) / ln(2.0)))
             val step = bucket / 2
             val x = step / METRES_PER_LON
@@ -24,8 +25,6 @@ internal data class LayerKey(val centre: GeoPoint, val bounds: GeoBounds, val de
             val h = (bucket * ratio + step) / METRES_PER_LAT
             val detail =
                 when {
-                    width > 48000 -> 0
-                    width > 18000 -> 1
                     width > 5000 -> 2
                     width > 1200 -> 3
                     else -> 4
@@ -35,14 +34,9 @@ internal data class LayerKey(val centre: GeoPoint, val bounds: GeoBounds, val de
     }
 }
 
-internal class MapLayer(
-    val key: LayerKey,
-    val paths: Array<Path>,
-    val labels: List<MapPlace>,
-    val stations: List<Station>,
-) {
+internal class MapLayer(val key: LayerKey, val paths: Array<Path>, val labels: List<MapPlace>) {
     companion object {
-        fun load(store: CityMap, key: LayerKey, stations: List<Station>): MapLayer {
+        fun load(store: CityMap, key: LayerKey): MapLayer {
             val paths = Array(13) { Path() }
             store.geometry(key.bounds, key.detail) { kind, blob ->
                 var pos = 0
@@ -74,14 +68,7 @@ internal class MapLayer(
                     if (kind in 1..4) paths[kind].close()
                 }
             }
-            return MapLayer(
-                key,
-                paths,
-                store.labels(key.bounds, 450),
-                if (key.detail >= 2)
-                    stations.filter { !it.inactive && key.bounds.contains(it.point) }
-                else emptyList(),
-            )
+            return MapLayer(key, paths, store.labels(key.bounds, 450))
         }
     }
 
