@@ -30,16 +30,22 @@ Android 8.0 及以上可离线浏览杭州、海宁，搜索地点，规划公�
 
 地图与路网使用 [Geofabrik 2026-11-01 浙江切片](https://download.geofabrik.de/asia/china/zhejiang/zhejiang-261101.osm.pbf)。数据 © OpenStreetMap contributors，按 [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) 提供。派生数据库位于 `app/src/main/assets/`，包括 `cities.sqlite.gz`、`network.bin.gz` 和 `streets.walkmap.gz`，按同一 ODbL 许可提供。[OpenStreetMap 版权](https://www.openstreetmap.org/copyright)
 
+## 安装包签名
+
+v0.2.0 起使用同一张 APK 签名证书。证书 SHA-256 为 `F9:AA:F8:58:8B:97:A4:93:2E:52:78:CC:37:F2:9F:1D:7D:00:0B:D9:A7:1A:DC:BD:D5:F6:F3:55:85:4B:EA:1E`。发布包与调试包都校验此证书。v0.1.0 交接包使用另一张证书。
+
+在新机器上，把已有签名备份 `hanghai-bike.p12` 和单独保管的 `password.txt` 放进仅构建账户可读的目录。默认目录为 `$GRADLE_USER_HOME/hanghai-bike/signing`（常规安装为 `~/.gradle/hanghai-bike/signing`），也可通过环境变量 `HANGHAI_SIGNING_DIR` 指定。不要提交私钥或口令。可先运行 `./gradlew :app:verifyHanghaiSigner` 核对备份。缺少私钥或证书不符时，打包会停止。
+
 ## 构建
 
 在此目录配置 JDK 17、Android SDK 36，运行以下命令。Windows 可使用 `gradlew.bat`。
 
 ```sh
-./gradlew :app:assembleDebug
+./gradlew :app:assembleRelease
 ./gradlew :app:connectedDebugAndroidTest
 ```
 
-APK 输出到 `app/build/outputs/apk/debug/app-debug.apk`。第二条命令需要已连接的设备或模拟器，覆盖离线地点搜索、门到门行程、跨城骑行段、高德跳转参数和未安装处理。
+正式 APK 输出到 `app/build/outputs/apk/release/app-release.apk`。第二条命令需要已连接的设备或模拟器，覆盖离线地点搜索、门到门行程、跨城骑行段、高德跳转参数和未安装处理。
 
 ## 重新生成离线数据
 

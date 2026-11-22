@@ -5,3 +5,7 @@ local.properties
 *.iml
 /.kotlin/
 __pycache__/
+*.keystore
+*.jks
+*.p12
+password.txt
