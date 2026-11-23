@@ -5,9 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,8 +28,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -72,9 +68,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -276,8 +269,10 @@ internal enum class Endpoint(val label: String, val mark: String, val tint: Colo
 }
 
 internal val PlaceSaver =
-    androidx.compose.runtime.saveable.listSaver<Place, Any>(
-        save = { listOf(it.point.lon, it.point.lat, it.name, it.stationId.orEmpty()) },
+    androidx.compose.runtime.saveable.listSaver<Place?, Any>(
+        save = { p ->
+            p?.let { listOf(it.point.lon, it.point.lat, it.name, it.stationId.orEmpty()) }.orEmpty()
+        },
         restore = {
             Place(
                 GeoPoint(it[0] as Double, it[1] as Double),
@@ -290,20 +285,16 @@ internal val PlaceSaver =
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
-    var origin by
-        rememberSaveable(stateSaver = PlaceSaver) {
-            mutableStateOf(Place(GeoPoint(120.2950, 30.4244), "保健路附近"))
-        }
-    var destination by
-        rememberSaveable(stateSaver = PlaceSaver) {
-            mutableStateOf(Place(GeoPoint(120.3880, 30.4428), "海宁高铁西站附近"))
-        }
+    var selectedOrigin by rememberSaveable(stateSaver = PlaceSaver) { mutableStateOf<Place?>(null) }
+    var destination by rememberSaveable(stateSaver = PlaceSaver) { mutableStateOf<Place?>(null) }
+    val location = rememberHomeLocation()
+    val origin = selectedOrigin ?: location?.let { Place(it, "当前位置") }
+    val ready = origin != null && destination != null
     val context = androidx.compose.ui.platform.LocalContext.current
     val settings = remember(context) { RentalSettings(context) }
     var rentalTiming by remember(settings) { mutableStateOf(settings.read()) }
     var editingTiming by rememberSaveable { mutableStateOf(false) }
     var requested by rememberSaveable { mutableStateOf(false) }
-    var openAfterPlanning by remember { mutableStateOf(false) }
     var selectedFare by rememberSaveable(origin, destination) { mutableStateOf(0) }
     val plans =
         remember(origin, destination, rentalTiming) {
@@ -325,11 +316,10 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     var importingTrip by rememberSaveable { mutableStateOf(false) }
     var tripText by rememberSaveable { mutableStateOf("") }
     var choosing by rememberSaveable { mutableStateOf<Endpoint?>(null) }
-    var usingAmapLocation by rememberSaveable { mutableStateOf(false) }
     var picking by rememberSaveable { mutableStateOf<Endpoint?>(null) }
     LaunchedEffect(shared) {
         if (shared != null) {
-            if (usingAmapLocation && choosing == Endpoint.Origin) {
+            if (choosing != null) {
                 importText = shared
             } else {
                 tripText = shared
@@ -337,7 +327,6 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                 choosing = null
             }
             picking = null
-            openAfterPlanning = false
             consumed()
         }
     }
@@ -346,11 +335,6 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     var tapped by remember { mutableStateOf<GeoPoint?>(null) }
     var peek by remember { mutableStateOf<Place?>(null) }
     var launchError by remember { mutableStateOf<String?>(null) }
-    val location =
-        rememberHomeLocation(
-            !importingTrip && shared == null && choosing == null && picking == null && !requested
-        )
-    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val scroll = rememberScrollState()
 
     if (HomePerformance.recording) {
@@ -370,13 +354,12 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
 
     fun update(endpoint: Endpoint, place: Place) {
         HomePerformance.event("更改行程端点")
-        if (endpoint == Endpoint.Origin) origin = place else destination = place
+        if (endpoint == Endpoint.Origin) selectedOrigin = place else destination = place
         requested = false
         importText = ""
         choosing = null
         picking = null
         peek = null
-        openAfterPlanning = false
         launchError = null
     }
     LaunchedEffect(tapped) {
@@ -393,17 +376,18 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     }
     LaunchedEffect(picking) { if (picking != null) scroll.animateScrollTo(0) }
     fun selectFare(amount: Int) {
+        if (!ready) return
+        selectedOrigin = origin
         HomePerformance.event("选择方案")
         selectedFare = amount
-        openAfterPlanning = false
         launchError = null
         requested = true
         if (loadError != null || amount in failedFares) retry++
     }
 
     LaunchedEffect(origin, destination, rentalTiming, retry) {
-        val start = origin
-        val end = destination
+        val start = origin ?: return@LaunchedEffect
+        val end = destination ?: return@LaunchedEffect
         loadError = null
         failedFares.clear()
         try {
@@ -443,17 +427,6 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             loadError = "离线路线读取失败，点规划按钮可重试"
         }
     }
-    LaunchedEffect(plan, openAfterPlanning, error) {
-        if (!openAfterPlanning) return@LaunchedEffect
-        if (error != null) {
-            openAfterPlanning = false
-            return@LaunchedEffect
-        }
-        val result = plan ?: return@LaunchedEffect
-        openAfterPlanning = false
-        if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
-            result.primaryNavigationLeg?.let(::openNavigation)
-    }
     BoxWithConstraints(
         Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
         contentAlignment = Alignment.TopCenter,
@@ -490,66 +463,42 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                     working,
                     onSelect = {
                         picking = null
-                        openAfterPlanning = false
                         importText = ""
-                        usingAmapLocation = false
                         choosing = it
                     },
-                    onMyLocation = {
-                        picking = null
-                        openAfterPlanning = false
-                        importText = ""
-                        choosing = Endpoint.Origin
-                        usingAmapLocation = true
-                        if (!searchAmap(context, "我的位置") && !openAmapPicker(context)) {
-                            android.widget.Toast.makeText(
-                                    context,
-                                    "未找到高德地图，可粘贴已有分享或在地图上选点。",
-                                    android.widget.Toast.LENGTH_LONG,
-                                )
-                                .show()
-                        }
-                    },
                     onImport = { launch ->
-                        tripText = ""
                         picking = null
-                        openAfterPlanning = false
-                        importingTrip = true
-                        if (launch && !openAmapPicker(context)) {
-                            android.widget.Toast.makeText(
-                                    context,
-                                    "未找到高德地图，可粘贴已有分享。",
-                                    android.widget.Toast.LENGTH_LONG,
-                                )
-                                .show()
+                        if (launch) {
+                            importText = ""
+                            choosing = Endpoint.Destination
+                            if (!openAmapPicker(context))
+                                android.widget.Toast.makeText(
+                                        context,
+                                        "未找到高德地图，可粘贴已有分享或直接搜索终点。",
+                                        android.widget.Toast.LENGTH_LONG,
+                                    )
+                                    .show()
+                        } else {
+                            tripText = ""
+                            importingTrip = true
                         }
                     },
                     onSwap = {
                         val old = origin
-                        origin = destination
+                        selectedOrigin = destination
                         destination = old
                         requested = false
-                        openAfterPlanning = false
                         launchError = null
                     },
                     onPlan = {
-                        val current = plan
-                        if (current == null) {
-                            selectFare(selectedFare)
-                            openAfterPlanning = selectedFare == 0
-                        } else {
-                            current.primaryNavigationLeg?.let(::openNavigation)
-                        }
+                        selectFare(selectedFare)
+                        comparisonExpanded = true
                     },
-                    prices = prices,
-                    selectedFare = selectedFare,
-                    onFare = { selectFare(it) },
                     rentalTiming = rentalTiming,
                     editTiming = { editingTiming = true },
-                    baseline = plans[0],
-                    journey = plan,
+                    planned = plan != null,
                 )
-                if (picking == null) {
+                if (picking == null && ready) {
                     RouteComparison(
                         plans = plans.toMap(),
                         sort = sort,
@@ -573,7 +522,6 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         RentalSettingsDialog(rentalTiming, dismiss = { editingTiming = false }) { timing ->
             if (timing != rentalTiming) {
                 settings.save(timing)
-                openAfterPlanning = false
                 rentalTiming = timing
             }
             editingTiming = false
@@ -587,8 +535,8 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             { tripText = it },
             { importingTrip = false },
         ) { start, end, planNow ->
-            update(Endpoint.Origin, start)
-            update(Endpoint.Destination, end)
+            if (start != null && (start != origin || planNow)) update(Endpoint.Origin, start)
+            if (end != null && end != destination) update(Endpoint.Destination, end)
             selectedFare = 0
             requested = planNow
             comparisonExpanded = planNow
@@ -608,8 +556,10 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             data.map,
             importText,
             which,
-            if (which == Endpoint.Origin) origin else destination,
-            usingAmapLocation && which == Endpoint.Origin,
+            (if (which == Endpoint.Origin) origin?.point else destination?.point)
+                ?: location
+                ?: origin?.point
+                ?: destination?.point,
             { choosing = null },
             {
                 choosing = null
@@ -697,21 +647,16 @@ private fun HomeHeader(info: () -> Unit) {
 
 @Composable
 private fun TripPicker(
-    origin: Place,
-    destination: Place,
+    origin: Place?,
+    destination: Place?,
     working: Boolean,
     onSelect: (Endpoint) -> Unit,
     onSwap: () -> Unit,
     onImport: (Boolean) -> Unit,
-    onMyLocation: () -> Unit,
     onPlan: () -> Unit,
-    prices: List<Int>,
-    selectedFare: Int,
-    onFare: (Int) -> Unit,
     rentalTiming: RentalTiming,
     editTiming: () -> Unit,
-    baseline: Journey?,
-    journey: Journey?,
+    planned: Boolean,
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(shape = RoundedCornerShape(28.dp), color = colors.surface) {
@@ -729,7 +674,7 @@ private fun TripPicker(
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { onImport(true) }, modifier = Modifier.weight(1f)) {
-                    Text("去高德选起终点")
+                    Text("去高德选终点")
                 }
                 OutlinedButton(onClick = { onImport(false) }, modifier = Modifier.weight(1f)) {
                     Text("粘贴高德分享")
@@ -741,140 +686,33 @@ private fun TripPicker(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    EndpointRow(Endpoint.Origin, origin, onMyLocation) { onSelect(Endpoint.Origin) }
+                    EndpointRow(Endpoint.Origin, origin) { onSelect(Endpoint.Origin) }
                     EndpointRow(Endpoint.Destination, destination) {
                         onSelect(Endpoint.Destination)
                     }
                 }
                 FilledTonalIconButton(
                     onClick = onSwap,
-                    enabled = !working,
+                    enabled = !working && origin != null && destination != null,
                     modifier = Modifier.size(44.dp).semantics { contentDescription = "交换起点和终点" },
                     shape = RoundedCornerShape(16.dp),
                 ) {
                     Text("⇅", fontSize = 23.sp, fontWeight = FontWeight.Medium)
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                "轨道票价",
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.onSurfaceVariant,
-            )
-            val tabScroll =
-                rememberSaveable(origin, destination, saver = ScrollState.Saver) { ScrollState(0) }
-            FareTabs(prices, selectedFare, tabScroll, onFare)
-            if (journey != null) {
-                val modes =
-                    if (journey.fare == 0) "不坐轨道"
-                    else "乘轨道 ${journey.legs.sumOf { it.train?.stops ?: 0 }} 站"
-                val duration =
-                    if (journey.hasEstimates) "全程粗估 ${journey.minutes} 分钟"
-                    else "全程约 ${journey.minutes} 分钟"
-                val difference =
-                    if (
-                        journey.fare > 0 &&
-                            baseline != null &&
-                            !baseline.hasEstimates &&
-                            !journey.hasEstimates
-                    ) {
-                        val delta = baseline.minutes - journey.minutes
-                        when {
-                            delta > 0 -> " · 比 0 元省 ${delta} 分钟"
-                            delta < 0 -> " · 比 0 元多 ${-delta} 分钟"
-                            else -> " · 与 0 元用时相当"
-                        }
-                    } else ""
-                Text(
-                    "$modes · $duration$difference",
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(bottom = 7.dp),
-                )
-            }
-            val navigationMode = journey?.primaryNavigationLeg?.mode?.amapMode
-            Button(
-                onClick = onPlan,
-                enabled = !working && (journey == null || navigationMode != null),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
-                shape = RoundedCornerShape(17.dp),
-            ) {
-                if (working) {
-                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp))
-                }
-                Text(
-                    when {
-                        working -> "正在规划路线"
-                        navigationMode != null -> "打开首段高德${navigationMode.label}"
-                        journey != null -> "查看下方路线"
-                        selectedFare > 0 -> "规划轨道接驳"
-                        else -> "规划并打开高德"
-                    },
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun FareTabs(
-    prices: List<Int>,
-    selected: Int,
-    scroll: ScrollState,
-    onSelect: (Int) -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
-        shape = RoundedCornerShape(14.dp),
-        color = colors.surfaceContainer,
-    ) {
-        val density = LocalDensity.current
-        var viewportWidth by remember { androidx.compose.runtime.mutableIntStateOf(0) }
-        val minWidth = with(density) { 34.sp.toDp() + 12.dp }.coerceAtLeast(48.dp)
-        val width = (with(density) { viewportWidth.toDp() } / prices.size).coerceAtLeast(minWidth)
-        LaunchedEffect(selected, viewportWidth, prices) {
-            val index = prices.indexOf(selected)
-            if (index < 0 || viewportWidth == 0) return@LaunchedEffect
-            val itemWidth = with(density) { width.roundToPx() }
-            val left = index * itemWidth
-            val target =
-                scroll.value.coerceIn((left + itemWidth - viewportWidth).coerceAtMost(left), left)
-            if (target != scroll.value) scroll.scrollTo(target.coerceAtLeast(0))
-        }
-        Row(
-            Modifier.fillMaxWidth()
-                .padding(3.dp)
-                .onSizeChanged { viewportWidth = it.width }
-                .horizontalScroll(scroll)
-                .selectableGroup()
-        ) {
-            for (fare in prices) {
-                val active = fare == selected
-                Box(
-                    Modifier.width(width)
-                        .heightIn(min = 44.dp)
-                        .then(
-                            if (active)
-                                Modifier.background(colors.primary, RoundedCornerShape(11.dp))
-                            else Modifier
-                        )
-                        .selectable(
-                            selected = active,
-                            role = Role.Tab,
-                            onClick = { onSelect(fare) },
-                        ),
-                    contentAlignment = Alignment.Center,
+            if (!planned) {
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = onPlan,
+                    enabled = !working && origin != null && destination != null,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
+                    shape = RoundedCornerShape(17.dp),
                 ) {
-                    Text(
-                        "${fare} 元",
-                        maxLines = 1,
-                        softWrap = false,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (active) colors.onPrimary else colors.onSurfaceVariant,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                    )
+                    if (working) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(if (working) "正在规划路线" else "规划路线", fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -882,12 +720,7 @@ private fun FareTabs(
 }
 
 @Composable
-private fun EndpointRow(
-    endpoint: Endpoint,
-    station: Place,
-    onMyLocation: (() -> Unit)? = null,
-    clicked: () -> Unit,
-) {
+private fun EndpointRow(endpoint: Endpoint, station: Place?, clicked: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Surface(
         onClick = clicked,
@@ -918,20 +751,13 @@ private fun EndpointRow(
                     color = colors.onSurfaceVariant,
                 )
                 Text(
-                    station.name,
+                    station?.name ?: "请选择${endpoint.label}",
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
                 )
             }
-            if (onMyLocation != null)
-                TextButton(
-                    onClick = onMyLocation,
-                    modifier = Modifier.semantics { contentDescription = "去高德搜我的位置" },
-                ) {
-                    Text("我的位置")
-                }
             Icon(
                 Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 null,
@@ -1041,8 +867,7 @@ private fun PlacePicker(
     store: CityMap,
     initialText: String,
     endpoint: Endpoint,
-    current: Place,
-    usingAmapLocation: Boolean,
+    around: GeoPoint?,
     dismiss: () -> Unit,
     onMap: () -> Unit,
     select: (Place) -> Unit,
@@ -1064,25 +889,26 @@ private fun PlacePicker(
             is AmapShare.Route -> if (endpoint == Endpoint.Origin) result.start else result.end
             null -> null
         }
-    var pasteAsOrigin by rememberSaveable(endpoint, initialText) { mutableStateOf<String?>(null) }
+    var pasteAsDestination by
+        rememberSaveable(endpoint, initialText) { mutableStateOf<String?>(null) }
     val imported = if (link == null) direct else parsed
-    LaunchedEffect(pasteAsOrigin, imported) {
-        if (usingAmapLocation && pasteAsOrigin == query && imported != null) {
-            pasteAsOrigin = null
+    LaunchedEffect(pasteAsDestination, imported) {
+        if (endpoint == Endpoint.Destination && pasteAsDestination == query && imported != null) {
+            pasteAsDestination = null
             shops.remember(imported)
             select(imported)
         }
     }
     var results by remember { mutableStateOf(emptyList<MapPlace>()) }
     var busy by remember { mutableStateOf(true) }
-    LaunchedEffect(store, query, city, current) {
+    LaunchedEffect(store, query, city, around) {
         busy = true
         kotlinx.coroutines.delay(140)
         results =
             if (link != null || direct != null) emptyList()
             else
                 withContext(Dispatchers.IO) {
-                    measureHome(HomeWork.Search) { store.search(query, current.point, city) }
+                    measureHome(HomeWork.Search) { store.search(query, around, city) }
                 }
         busy = false
     }
@@ -1102,18 +928,15 @@ private fun PlacePicker(
                 Text("选择${endpoint.label}", style = MaterialTheme.typography.headlineSmall)
                 TextButton(onClick = onMap) { Text("地图选点") }
             }
-            if (usingAmapLocation) {
-                Text(
-                    "在高德打开「我的位置」，点「分享 → 复制链接」，回到这里设为起点。",
-                    style = MaterialTheme.typography.bodySmall,
-                )
+            if (endpoint == Endpoint.Destination) {
+                Text("在高德的地点详情点「分享 → 复制链接」，回来后粘贴为终点。", style = MaterialTheme.typography.bodySmall)
                 Button(
                     onClick = {
                         val clipboard = readSharedClipboard(context)
                         if (clipboard.isNullOrBlank()) importMessage = "剪贴板没有分享链接，可在下方长按粘贴。"
                         else {
                             query = clipboard
-                            pasteAsOrigin = clipboard
+                            pasteAsDestination = clipboard
                             importMessage =
                                 if (
                                     mapShareLink(clipboard) == null &&
@@ -1125,13 +948,13 @@ private fun PlacePicker(
                         }
                     }
                 ) {
-                    Text("粘贴为起点")
+                    Text("粘贴为终点")
                 }
             }
             OutlinedTextField(
                 value = query,
                 onValueChange = {
-                    pasteAsOrigin = null
+                    pasteAsDestination = null
                     importMessage = null
                     query = it.take(5000)
                 },
@@ -1171,7 +994,7 @@ private fun PlacePicker(
             if (query.isNotBlank() && link == null && direct == null)
                 TextButton(
                     onClick = {
-                        if (!searchAmap(context, query, current.point))
+                        if (!searchAmap(context, query, around))
                             importMessage = "请安装高德地图，或使用下方离线结果。"
                     }
                 ) {
@@ -1179,6 +1002,8 @@ private fun PlacePicker(
                 }
             if (link != null || imported != null) Spacer(Modifier.height(2.dp))
             else if (busy) Text("正在查找…", Modifier.padding(10.dp))
+            else if (query.isBlank() && results.isEmpty() && saved.isEmpty())
+                Spacer(Modifier.height(2.dp))
             else if (results.isEmpty() && saved.isEmpty())
                 Text("本地未收录，可去高德搜店名，再分享给杭海骑行。", Modifier.padding(10.dp))
             else

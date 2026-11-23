@@ -58,24 +58,24 @@ internal fun lookupAmapShare(query: String, retry: Int = 0): ShareLookup {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AmapImportSheet(
-    origin: Place,
-    destination: Place,
+    origin: Place?,
+    destination: Place?,
     text: String,
     setText: (String) -> Unit,
     dismiss: () -> Unit,
-    apply: (Place, Place, Boolean) -> Unit,
+    apply: (Place?, Place?, Boolean) -> Unit,
 ) {
     val context = LocalContext.current
-    var start by rememberSaveable(stateSaver = PlaceSaver) { mutableStateOf(origin) }
-    var end by rememberSaveable(stateSaver = PlaceSaver) { mutableStateOf(destination) }
+    var start by rememberSaveable(stateSaver = PlaceSaver) { mutableStateOf<Place?>(null) }
+    var end by rememberSaveable(stateSaver = PlaceSaver) { mutableStateOf<Place?>(null) }
     var changed by rememberSaveable { mutableStateOf(false) }
     var notice by rememberSaveable { mutableStateOf<String?>(null) }
     var retry by remember { mutableIntStateOf(0) }
     val lookup = lookupAmapShare(text, retry)
     val payload = lookup.share
     val route = payload as? AmapShare.Route
-    val a = route?.start ?: start
-    val b = route?.end ?: end
+    val a = route?.start ?: start ?: origin
+    val b = route?.end ?: end ?: destination
     val shops = remember(context) { ImportedShops(context) }
     fun updateText(value: String) {
         notice = null
@@ -87,8 +87,8 @@ internal fun AmapImportSheet(
         updateText("")
     }
     fun confirm(plan: Boolean) {
-        if (a != origin) shops.remember(a)
-        if (b != destination) shops.remember(b)
+        if (a != null && a != origin) shops.remember(a)
+        if (b != null && b != destination) shops.remember(b)
         apply(a, b, plan)
     }
     ModalBottomSheet(
@@ -154,7 +154,7 @@ internal fun AmapImportSheet(
             }
             if (route != null && (route.start == null || route.end == null)) {
                 val missing = if (route.start == null) "起点" else "终点"
-                Text("分享里只有一个可定位的端点，${missing}沿用下方地点。", style = MaterialTheme.typography.bodySmall)
+                Text("分享中缺少${missing}，请核对下方地点。", style = MaterialTheme.typography.bodySmall)
                 TextButton(
                     onClick = {
                         start = a
@@ -167,8 +167,8 @@ internal fun AmapImportSheet(
                     Text("去高德补选$missing")
                 }
             }
-            Text("起点  ${a.name}", style = MaterialTheme.typography.bodyLarge)
-            Text("终点  ${b.name}", style = MaterialTheme.typography.bodyLarge)
+            Text("起点  ${a?.name ?: "未选择"}", style = MaterialTheme.typography.bodyLarge)
+            Text("终点  ${b?.name ?: "未选择"}", style = MaterialTheme.typography.bodyLarge)
             val canApply = route != null || (changed && text.isBlank())
             Row(
                 Modifier.fillMaxWidth(),
@@ -178,7 +178,7 @@ internal fun AmapImportSheet(
                 TextButton(onClick = { confirm(false) }, enabled = canApply) { Text("只更新地点") }
                 Button(
                     onClick = { confirm(true) },
-                    enabled = canApply,
+                    enabled = canApply && a != null && b != null,
                     modifier = Modifier.weight(1f),
                 ) {
                     Text("确认并规划")

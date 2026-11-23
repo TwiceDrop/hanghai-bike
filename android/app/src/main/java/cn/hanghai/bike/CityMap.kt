@@ -107,10 +107,11 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
             ids
         }
 
-    suspend fun search(input: String, around: GeoPoint, filter: String): List<MapPlace> {
+    suspend fun search(input: String, around: GeoPoint?, filter: String): List<MapPlace> {
         val original = searchKey(input).take(64)
         val region = filter.takeUnless { it == "全部" }
-        if (original.isEmpty())
+        if (original.isEmpty() && around == null) return emptyList()
+        if (original.isEmpty() && around != null)
             return labels(
                     GeoBounds(around.lon - .12, around.lat - .1, around.lon + .12, around.lat + .1),
                     100,
@@ -124,6 +125,7 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
         val index = HashMap<String, IntArray>()
         fun lookup(key: String) = index.getOrPut(key) { postings(key) }
         val nearby by lazy {
+            if (around == null) return@lazy emptyList<Int>()
             val local = mutableListOf<Int>()
             db.rawQuery(
                     "SELECT id FROM places WHERE lon BETWEEN ? AND ? AND lat BETWEEN ? AND ? ORDER BY (lon-?)*(lon-?)+(lat-?)*(lat-?) LIMIT 600",
@@ -214,7 +216,8 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
                                 }
                         if (score < (hits[id]?.score ?: Int.MAX_VALUE)) {
                             val value = place(c)
-                            hits[id] = Hit(value, score, value.place.point.distanceTo(around))
+                            hits[id] =
+                                Hit(value, score, around?.let(value.place.point::distanceTo) ?: 0.0)
                         }
                     }
                 }

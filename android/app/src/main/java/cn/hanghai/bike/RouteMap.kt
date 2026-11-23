@@ -144,8 +144,8 @@ internal data class Camera(val centre: GeoPoint, val widthMetres: Double) {
 internal fun RouteMap(
     store: CityMap,
     stations: StationOverview,
-    origin: Place,
-    destination: Place,
+    origin: Place?,
+    destination: Place?,
     route: Journey?,
     onPick: (GeoPoint) -> Unit,
     onStation: (Station) -> Unit,
@@ -155,10 +155,12 @@ internal fun RouteMap(
 ) {
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
     val routeBounds =
-        remember(route, origin, destination) {
-            GeoBounds.enclosing(
-                route?.points?.takeIf { it.isNotEmpty() } ?: listOf(origin.point, destination.point)
-            )
+        remember(route, stations) {
+            if (route == null) stations.bounds
+            else
+                GeoBounds.enclosing(
+                    route.points.ifEmpty { listOf(route.origin.point, route.destination.point) }
+                )
         }
     var camera by remember { mutableStateOf(Camera.fit(stations.bounds, viewSize)) }
     val lines = remember(route) { route?.legs.orEmpty().map(::ProjectedLeg) }
@@ -219,7 +221,11 @@ internal fun RouteMap(
         camera =
             when {
                 picking != null ->
-                    Camera(if (picking == "起点") origin.point else destination.point, 3200.0)
+                    ((if (picking == "起点") origin?.point else destination?.point)
+                            ?: location
+                            ?: origin?.point
+                            ?: destination?.point)
+                        ?.let { Camera(it, 3200.0) } ?: camera
                 route != null -> routeCamera
                 else -> Camera.fit(stations.bounds, viewSize)
             }
@@ -438,10 +444,7 @@ internal fun RouteMap(
                     }
                 }
                 val protected =
-                    listOf(
-                        camera.offset(origin.point, size),
-                        camera.offset(destination.point, size),
-                    )
+                    listOfNotNull(origin?.point, destination?.point).map { camera.offset(it, size) }
                 measureHome(HomeWork.Labels) {
                     drawLabels(detailLayer?.labels.orEmpty(), camera, view, protected, dark)
                     for ((marker, position) in markers) {
@@ -526,23 +529,27 @@ internal fun RouteMap(
                         ?.let {
                             drawPin(camera.offset(it.point, size), rideColor(it.city), "还", 10f)
                         }
-                    drawPin(
-                        camera.offset(origin.point, size),
-                        Endpoint.Origin.tint,
-                        Endpoint.Origin.mark,
-                        11f,
-                    )
-                    drawPin(
-                        camera.offset(destination.point, size),
-                        Endpoint.Destination.tint,
-                        Endpoint.Destination.mark,
-                        11f,
-                    )
                 }
                 location?.let {
                     val at = camera.offset(it, size)
                     drawCircle(Color.White, 6.dp.toPx(), at)
                     drawCircle(Color(0xff1679dc), 4.dp.toPx(), at)
+                }
+                origin?.let {
+                    drawPin(
+                        camera.offset(it.point, size),
+                        Endpoint.Origin.tint,
+                        Endpoint.Origin.mark,
+                        11f,
+                    )
+                }
+                destination?.let {
+                    drawPin(
+                        camera.offset(it.point, size),
+                        Endpoint.Destination.tint,
+                        Endpoint.Destination.mark,
+                        11f,
+                    )
                 }
                 val metres = scaleLengths.lastOrNull { it < camera.widthMetres / 3 } ?: 5
                 val scale = size.width * metres.toFloat() / camera.widthMetres.toFloat()

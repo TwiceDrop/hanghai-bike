@@ -20,11 +20,6 @@ internal val TravelMode.amapMode: AmapMode?
             TravelMode.Rail -> null
         }
 
-internal val Journey.primaryNavigationLeg: JourneyLeg?
-    get() =
-        legs.firstOrNull { it.mode == TravelMode.Ride }
-            ?: legs.firstOrNull { it.mode.amapMode != null }
-
 internal fun amapRouteIntent(leg: JourneyLeg): Intent {
     val mode = requireNotNull(leg.mode.amapMode)
     val from = leg.from.point

@@ -3,7 +3,10 @@ package cn.hanghai.bike
 import android.Manifest.permission.ACCESS_COARSE_LOCATION
 import android.Manifest.permission.ACCESS_FINE_LOCATION
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationListener
@@ -16,11 +19,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import kotlinx.coroutines.delay
 
 private fun Context.permitted(permission: String) =
     checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
@@ -30,7 +33,7 @@ private fun Location.recent() =
 
 @SuppressLint("MissingPermission")
 @Composable
-internal fun rememberHomeLocation(active: Boolean): GeoPoint? {
+internal fun rememberHomeLocation(): GeoPoint? {
     val ctx = LocalContext.current
     val manager = remember(ctx) { ctx.getSystemService(LocationManager::class.java) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -41,41 +44,51 @@ internal fun rememberHomeLocation(active: Boolean): GeoPoint? {
     var allowed by remember {
         mutableStateOf(ctx.permitted(ACCESS_COARSE_LOCATION) || ctx.permitted(ACCESS_FINE_LOCATION))
     }
-    var point by remember { mutableStateOf<GeoPoint?>(null) }
-    var timedOut by remember { mutableStateOf(false) }
+    var fix by remember { mutableStateOf<Location?>(null) }
+    fun locationEnabled() = manager != null && LocationManagerCompat.isLocationEnabled(manager)
+    var enabled by remember { mutableStateOf(locationEnabled()) }
+    fun refresh() {
+        enabled = locationEnabled()
+        allowed = ctx.permitted(ACCESS_COARSE_LOCATION) || ctx.permitted(ACCESS_FINE_LOCATION)
+        if (!allowed || !enabled || fix?.recent() != true) fix = null
+    }
     val launcher =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             allowed = ctx.permitted(ACCESS_COARSE_LOCATION) || ctx.permitted(ACCESS_FINE_LOCATION)
         }
     DisposableEffect(lifecycle) {
+        val receiver =
+            object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    refresh()
+                }
+            }
+        ContextCompat.registerReceiver(
+            ctx,
+            receiver,
+            IntentFilter(LocationManager.MODE_CHANGED_ACTION),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                refresh()
                 resumed = true
-                allowed =
-                    ctx.permitted(ACCESS_COARSE_LOCATION) || ctx.permitted(ACCESS_FINE_LOCATION)
             }
             if (event == Lifecycle.Event.ON_PAUSE) resumed = false
         }
         lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
-    }
-    val enabled =
-        remember(active, resumed, manager) {
-            active && resumed && manager != null && LocationManagerCompat.isLocationEnabled(manager)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            ctx.unregisterReceiver(receiver)
         }
-    LaunchedEffect(enabled, allowed) {
-        if (enabled && !allowed && !asked) {
+    }
+    LaunchedEffect(resumed, enabled, allowed) {
+        if (resumed && enabled && !allowed && !asked) {
             asked = true
             launcher.launch(arrayOf(ACCESS_COARSE_LOCATION, ACCESS_FINE_LOCATION))
         }
     }
-    val locating = enabled && allowed && !timedOut && point == null
-    LaunchedEffect(locating) {
-        if (locating) {
-            delay(20_000)
-            timedOut = true
-        }
-    }
+    val locating = resumed && enabled && allowed && fix == null
     DisposableEffect(locating, manager) {
         if (!locating || manager == null) return@DisposableEffect onDispose {}
         val providers =
@@ -84,7 +97,7 @@ internal fun rememberHomeLocation(active: Boolean): GeoPoint? {
                     manager.isProviderEnabled(it)
             }
         fun accept(loc: Location) {
-            if (loc.recent()) point = GeoPoint(loc.longitude, loc.latitude)
+            if (loc.recent()) fix = loc
         }
         val listener =
             object : LocationListener {
@@ -122,5 +135,5 @@ internal fun rememberHomeLocation(active: Boolean): GeoPoint? {
             } catch (_: SecurityException) {}
         }
     }
-    return point.takeIf { allowed }
+    return fix?.takeIf { allowed && enabled }?.let { GeoPoint(it.longitude, it.latitude) }
 }

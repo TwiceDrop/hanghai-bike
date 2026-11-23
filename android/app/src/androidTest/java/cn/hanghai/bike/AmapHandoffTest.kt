@@ -7,12 +7,13 @@ import android.content.Intent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -21,6 +22,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeUp
@@ -32,12 +34,31 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
+internal fun AndroidComposeTestRule<*, MainActivity>.enterSampleTrip() {
+    waitUntil(120_000) { onAllNodesWithText("去高德选终点").fetchSemanticsNodes().isNotEmpty() }
+    val context = activity
+    runOnUiThread {
+        context.startActivity(
+            Intent(context, MainActivity::class.java)
+                .setAction(Intent.ACTION_SEND)
+                .setType("text/plain")
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(
+                    Intent.EXTRA_TEXT,
+                    "https://uri.amap.com/navigation?coordinate=wgs84&from=120.2950,30.4244,保健路附近&to=120.3880,30.4428,海宁高铁西站附近",
+                )
+        )
+    }
+    waitUntil(120_000) { onAllNodesWithText("起点  保健路附近").fetchSemanticsNodes().isNotEmpty() }
+    onNodeWithText("只更新地点").performScrollTo().performClick()
+}
+
 @RunWith(AndroidJUnit4::class)
 class AmapHandoffTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
     @Test
-    fun myLocationOpensAmapAndPastesOnlyTheOrigin() {
+    fun destinationOpensAmapAndAcceptsCopiedPlace() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val outgoing = LinkedBlockingQueue<Intent>()
         val monitor =
@@ -51,12 +72,15 @@ class AmapHandoffTest {
         instrumentation.addMonitor(monitor)
         try {
             ui.waitUntil(120_000) {
-                ui.onAllNodesWithContentDescription("去高德搜我的位置").fetchSemanticsNodes().isNotEmpty()
+                ui.onAllNodesWithText("去高德选终点").fetchSemanticsNodes().isNotEmpty()
             }
-            ui.onNodeWithContentDescription("去高德搜我的位置").performScrollTo().performClick()
+            ui.onNodeWithText("请选择终点").assertExists()
+            ui.onNodeWithText("我的位置").assertDoesNotExist()
+            ui.onNodeWithText("轨道票价").assertDoesNotExist()
+            ui.onNodeWithText("去高德选终点").performScrollTo().performClick()
             val uri = outgoing.remove().data!!
-            assertEquals("arroundpoi", uri.host)
-            assertEquals("我的位置", uri.getQueryParameter("keywords"))
+            assertEquals("rootmap", uri.host)
+            assertNull(uri.getQueryParameter("keywords"))
             assertNull(uri.getQueryParameter("lat"))
             assertNull(uri.getQueryParameter("lon"))
             val context = ui.activity
@@ -65,17 +89,17 @@ class AmapHandoffTest {
                     .getSystemService(android.content.ClipboardManager::class.java)
                     .setPrimaryClip(
                         android.content.ClipData.newPlainText(
-                            "我的位置",
-                            "【当前位置测试】 https://uri.amap.com/marker?position=120.39,30.44",
+                            "高德终点",
+                            "【目的地测试】 https://uri.amap.com/marker?position=120.39,30.44",
                         )
                     )
             }
-            ui.onNodeWithText("粘贴为起点").assertIsDisplayed().performClick()
+            ui.onNodeWithText("粘贴为终点").assertIsDisplayed().performClick()
             ui.waitUntil(120_000) {
-                ui.onAllNodesWithText("当前位置测试").fetchSemanticsNodes().isNotEmpty()
+                ui.onAllNodesWithText("目的地测试").fetchSemanticsNodes().isNotEmpty()
             }
-            ui.onNodeWithText("海宁高铁西站附近").assertExists()
-            ui.onNodeWithText("粘贴为起点").assertDoesNotExist()
+            ui.onNodeWithText("请选择终点").assertDoesNotExist()
+            ui.onNodeWithText("粘贴为终点").assertDoesNotExist()
         } finally {
             instrumentation.removeMonitor(monitor)
         }
@@ -105,10 +129,11 @@ class AmapHandoffTest {
     }
 
     @Test
-    fun importedShopCanSwitchHorizontalFareTabs() {
+    fun importedShopCanSwitchComparisonRows() {
         fun waitText(text: String) {
             ui.waitUntil(120_000) { ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
         }
+        ui.enterSampleTrip()
         waitText("按时间排序")
         val ctx = ui.activity
         val send =
@@ -126,27 +151,8 @@ class AmapHandoffTest {
         waitText("只更新地点")
         ui.onNodeWithText("只更新地点").performScrollTo().performClick()
         waitText("测试小吃铺")
-        waitText("7 元")
-        val zero = ui.onNodeWithText("0 元")
-        val two = ui.onNodeWithText("2 元")
-        val top = ui.onNodeWithText("7 元")
-        zero.performScrollTo().assertIsSelected()
-        val firstBounds = zero.getUnclippedBoundsInRoot()
-        val secondBounds = two.getUnclippedBoundsInRoot()
-        assertEquals(firstBounds.top, secondBounds.top)
-        assertTrue(firstBounds.left < secondBounds.left)
-        top.performScrollTo().performClick().assertIsSelected()
-        ui.waitUntil(180_000) {
-            ui.onAllNodesWithText("轨道接驳 · 7 元", substring = true).fetchSemanticsNodes().isNotEmpty()
-        }
-        zero.performScrollTo().performClick().assertIsSelected()
-        ui.onNodeWithText("不坐轨道 ·", substring = true).assertExists()
-        two.performScrollTo().performClick().assertIsSelected()
-        ui.waitUntil(180_000) {
-            ui.onAllNodesWithText("轨道接驳 · 2 元", substring = true).fetchSemanticsNodes().isNotEmpty()
-        }
-        top.performScrollTo().performClick().assertIsSelected()
-        ui.onNodeWithText("轨道接驳 · 7 元", substring = true).assertExists()
+        ui.onNodeWithText("轨道票价").assertDoesNotExist()
+        val top = ui.onNodeWithContentDescription("轨道票价7 元，", substring = true)
         val rowPattern = Regex("""轨道票价(\d+) 元，全程用时(?:约|粗估) (\d+) 分钟""")
         val rows = ui.onAllNodesWithContentDescription("，全程用时", substring = true)
         fun visibleOrder() =
@@ -163,6 +169,9 @@ class AmapHandoffTest {
         assertTrue(visibleOrder().isEmpty())
         ui.onNodeWithText("按时间排序").performScrollTo().performClick()
         ui.waitUntil(180_000) { rows.fetchSemanticsNodes().size == 7 }
+        top.performSemanticsAction(SemanticsActions.OnClick)
+        top.assertIsSelected()
+        ui.onNodeWithText("轨道接驳 · 7 元", substring = true).assertExists()
         val timed = visibleOrder()
         assertEquals(timed.sortedWith(compareBy({ it.second }, { it.first })), timed)
         for (sort in listOf(RouteSort.Price, RouteSort.Value)) {
@@ -181,7 +190,7 @@ class AmapHandoffTest {
                 }
         }
         route.assertIsDisplayed().performClick().assertIsSelected()
-        two.assertIsSelected()
+        ui.onNodeWithText("轨道接驳 · 2 元", substring = true).assertExists()
         ui.onNodeWithText("收起表格").performScrollTo().performClick()
         assertTrue(visibleOrder().isEmpty())
         ui.onNodeWithText("展开表格").performClick()
@@ -192,9 +201,8 @@ class AmapHandoffTest {
     @Test
     fun offCentrePinchKeepsTheHangzhouBubbleUnderTheFingers() {
         val map = ui.onNodeWithContentDescription("还车点地图，共 7946 个站，点数字放大")
-        ui.waitUntil(120_000) {
-            ui.onAllNodesWithText("规划并打开高德").fetchSemanticsNodes().isNotEmpty()
-        }
+        ui.waitUntil(120_000) { ui.onAllNodesWithText("规划路线").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("查看全部还车点").performClick()
         repeat(6) { ui.onNodeWithContentDescription("缩小地图").performClick() }
         map.performTouchInput { swipe(center, center + Offset(width * .18f, 0f), 300) }
         fun greenCentre(): Offset {
@@ -236,7 +244,7 @@ class AmapHandoffTest {
     }
 
     @Test
-    fun homeOpensFirstRideAndEachWalkingLeg() {
+    fun plannedJourneyOffersNavigationOnlyOnIndividualLegs() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val outgoing = LinkedBlockingQueue<Intent>()
         val monitor =
@@ -249,7 +257,8 @@ class AmapHandoffTest {
             }
         instrumentation.addMonitor(monitor)
         try {
-            val label = "规划并打开高德"
+            ui.enterSampleTrip()
+            val label = "规划路线"
             ui.waitUntil(timeoutMillis = 120_000) {
                 ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()
             }
@@ -257,6 +266,13 @@ class AmapHandoffTest {
             ui.onNodeWithContentDescription("放大地图").performClick()
             ui.onNodeWithContentDescription("查看全部还车点").performClick()
             ui.onNodeWithText(label).performScrollTo().performClick()
+            ui.waitUntil(180_000) {
+                ui.onAllNodesWithText("打开高德骑行").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(outgoing.isEmpty())
+            ui.onNodeWithText(label).assertDoesNotExist()
+            ui.onNodeWithText("打开首段高德骑行").assertDoesNotExist()
+            ui.onAllNodesWithText("打开高德骑行")[0].performScrollTo().performClick()
             ui.waitUntil(timeoutMillis = 180_000) { outgoing.isNotEmpty() }
             val uri = outgoing.remove().data
             assertEquals("保健路南", uri!!.getQueryParameter("sname"))

@@ -63,12 +63,11 @@ class OfflineJourneyTest {
         val transfer = route.legs.single { it.mode == TravelMode.Transfer }
         assertEquals(transfer.from, rides[0].to)
         assertEquals(transfer.to, rides[1].from)
-        assertEquals(rides.first(), route.primaryNavigationLeg)
         val close =
             planner.plan(start, start.copy(name = "附近", point = GeoPoint(120.29501, 30.42441)))
         assertEquals(TravelMode.Walk, close.legs.single().mode)
-        assertEquals(close.legs.single(), close.primaryNavigationLeg)
-        assertNull(planner.plan(end, end).primaryNavigationLeg)
+        assertEquals("2", amapRouteIntent(close.legs.single()).data!!.getQueryParameter("t"))
+        assertTrue(planner.plan(end, end).legs.isEmpty())
         for (ride in rides) {
             assertNotNull(ride.from.stationId)
             assertNotNull(ride.to.stationId)

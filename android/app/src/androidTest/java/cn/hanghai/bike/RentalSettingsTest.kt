@@ -3,6 +3,7 @@ package cn.hanghai.bike
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -31,8 +32,16 @@ class RentalSettingsTest {
             ui.onNodeWithText(label).performScrollTo().performClick()
         }
         try {
-            waitText("2 元")
-            ui.onNodeWithText("2 元").performScrollTo().performClick()
+            ui.enterSampleTrip()
+            ui.onNodeWithText("按价格排序").performScrollTo().performClick()
+            val label = "轨道票价2 元，"
+            ui.waitUntil(180_000) {
+                ui.onAllNodesWithContentDescription(label, substring = true)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+            val two = ui.onNodeWithContentDescription(label, substring = true)
+            two.performSemanticsAction(SemanticsActions.OnClick)
             open(previous.rideLimitMinutes)
             ui.onNodeWithContentDescription("单次骑行上限").performSemanticsAction(
                 SemanticsActions.SetProgress
@@ -57,7 +66,7 @@ class RentalSettingsTest {
                     .fetchSemanticsNodes()
                     .isNotEmpty()
             }
-            ui.onNodeWithText("2 元").assertIsSelected()
+            two.assertIsSelected()
             ui.activityRule.scenario.recreate()
             waitText("换车上限 31 分钟")
         } finally {
