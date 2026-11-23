@@ -56,40 +56,40 @@ data class Journey(
     val points = legs.flatMap { it.path.points }
 }
 
-internal enum class RoutePriority(val title: String) {
-    Fastest("时间最短"),
-    Cheapest("价格最低"),
-    Balanced("性价比"),
+internal enum class RouteSort(val title: String) {
+    Time("按时间排序"),
+    Price("按价格排序"),
+    Value("按性价比排序"),
 }
 
-internal fun recommendations(routes: Collection<Journey>): Map<RoutePriority, Journey> {
-    if (routes.isEmpty()) return emptyMap()
-    val fastest = routes.minWith(compareBy(Journey::minutes, Journey::fare))
-    val cheapest = routes.minWith(compareBy(Journey::fare, Journey::minutes))
-    val priceRange = fastest.fare - cheapest.fare
-    val timeRange = cheapest.minutes - fastest.minutes
-    // Minimize the larger of the relative fare premium and relative time lost. Both endpoints
-    // score 1 when there is a trade-off; a useful intermediate option can improve on both.
-    val balanced =
-        if (priceRange <= 0 || timeRange <= 0) cheapest
-        else
-            routes.minWith(
-                compareBy<Journey>(
-                    {
+internal fun sortedJourneys(routes: Collection<Journey>, sort: RouteSort): List<Journey> {
+    if (routes.size < 2) return routes.toList()
+    val byTime = compareBy(Journey::minutes, Journey::fare)
+    val byPrice = compareBy(Journey::fare, Journey::minutes)
+    val order =
+        when (sort) {
+            RouteSort.Time -> byTime
+            RouteSort.Price -> byPrice
+            RouteSort.Value -> {
+                val fastest = routes.minWith(byTime)
+                val cheapest = routes.minWith(byPrice)
+                // When one route wins on both measures, use the full ranges to rank the rest.
+                val priceRange =
+                    (fastest.fare - cheapest.fare).takeIf { it > 0 }
+                        ?: (routes.maxOf(Journey::fare) - cheapest.fare)
+                val timeRange =
+                    (cheapest.minutes - fastest.minutes).takeIf { it > 0 }
+                        ?: (routes.maxOf(Journey::minutes) - fastest.minutes)
+                compareBy<Journey> {
                         maxOf(
-                            (it.fare - cheapest.fare).toDouble() / priceRange,
-                            (it.minutes - fastest.minutes).toDouble() / timeRange,
+                            (it.fare - cheapest.fare).toDouble() / priceRange.coerceAtLeast(1),
+                            (it.minutes - fastest.minutes).toDouble() / timeRange.coerceAtLeast(1),
                         )
-                    },
-                    Journey::fare,
-                    Journey::minutes,
-                )
-            )
-    return mapOf(
-        RoutePriority.Fastest to fastest,
-        RoutePriority.Cheapest to cheapest,
-        RoutePriority.Balanced to balanced,
-    )
+                    }
+                    .then(byPrice)
+            }
+        }
+    return routes.sortedWith(order)
 }
 
 class JourneyPlanner(

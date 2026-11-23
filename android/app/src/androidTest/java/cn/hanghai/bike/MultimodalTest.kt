@@ -126,13 +126,21 @@ class MultimodalTest {
         assertSame(base, farePlanner.plan(0))
         val options = fares.drop(1).map { farePlanner.plan(it) }
         assertEquals(fares.drop(1), options.map { it.fare })
-        val ranked = recommendations(options + base)
-        assertEquals(9, ranked.getValue(RoutePriority.Fastest).fare)
-        assertEquals(0, ranked.getValue(RoutePriority.Cheapest).fare)
-        assertEquals(6, ranked.getValue(RoutePriority.Balanced).fare)
-        assertTrue(recommendations(listOf(base)).values.all { it === base })
-        val dominated = base.copy(fare = 2)
-        assertTrue(recommendations(listOf(base, dominated)).values.all { it === base })
+        val all = options + base
+        val byTime = sortedJourneys(all, RouteSort.Time)
+        val byPrice = sortedJourneys(all, RouteSort.Price)
+        val byValue = sortedJourneys(all, RouteSort.Value)
+        assertEquals(all.sortedWith(compareBy(Journey::minutes, Journey::fare)), byTime)
+        assertEquals(fares, byPrice.map { it.fare })
+        assertEquals(9, byTime.first().fare)
+        assertEquals(6, byValue.first().fare)
+        assertEquals(fares, byValue.map { it.fare }.sorted())
+        val equalTime = base.copy(fare = 2)
+        for (order in RouteSort.entries) {
+            assertTrue(sortedJourneys(emptyList(), order).isEmpty())
+            assertEquals(listOf(base), sortedJourneys(listOf(base), order))
+            assertEquals(listOf(base, equalTime), sortedJourneys(listOf(equalTime, base), order))
+        }
         assertTrue(options.any { it.fare < 9 })
         assertTrue(options.any { it.fare == 9 && it.legs.sumOf { l -> l.train?.stops ?: 0 } == 11 })
         for (j in options) {

@@ -75,25 +75,39 @@ class AmapHandoffTest {
         }
         top.performScrollTo().performClick().assertIsSelected()
         ui.onNodeWithText("轨道接驳 · 7 元", substring = true).assertExists()
-        ui.waitUntil(180_000) {
-            ui.onAllNodesWithContentDescription("计算中…", substring = true)
+        val rowPattern = Regex("""轨道票价(\d+) 元，全程用时(?:约|粗估) (\d+) 分钟""")
+        val rows = ui.onAllNodesWithContentDescription("，全程用时", substring = true)
+        fun visibleOrder() =
+            rows
                 .fetchSemanticsNodes()
-                .isEmpty()
+                .sortedBy { it.positionInRoot.y }
+                .map {
+                    val label = it.config[SemanticsProperties.ContentDescription].single()
+                    val (fare, minutes) = rowPattern.find(label)!!.destructured
+                    fare.toInt() to minutes.toInt()
+                }
+
+        ui.onNodeWithText("展开表格").performScrollTo().assertExists()
+        assertTrue(visibleOrder().isEmpty())
+        ui.onNodeWithText("按时间排序").performScrollTo().performClick()
+        ui.waitUntil(180_000) { rows.fetchSemanticsNodes().size == 7 }
+        val timed = visibleOrder()
+        assertEquals(timed.sortedWith(compareBy({ it.second }, { it.first })), timed)
+        for (sort in listOf(RouteSort.Price, RouteSort.Value)) {
+            ui.onNodeWithText(sort.title).performScrollTo().performClick().assertIsSelected()
+            val fares = visibleOrder().map { it.first }
+            assertEquals(listOf(0, 2, 3, 4, 5, 6, 7), fares.sorted())
+            if (sort == RouteSort.Price) assertEquals(fares.sorted(), fares)
+            top.assertIsSelected()
         }
-        for (kind in RoutePriority.entries) {
-            val card = ui.onNodeWithText(kind.title).performScrollTo()
-            val cell = ui.onNodeWithContentDescription("${kind.title}，轨道票价，", substring = true)
-            val fare =
-                cell
-                    .fetchSemanticsNode()
-                    .config[SemanticsProperties.ContentDescription]
-                    .single()
-                    .substringAfterLast('，')
-            ui.onNodeWithContentDescription("${kind.title}，步行距离，", substring = true).assertExists()
-            ui.onNodeWithContentDescription("${kind.title}，还车点，", substring = true).assertExists()
-            card.performClick().assertIsSelected()
-            ui.onNodeWithText(fare).assertIsSelected()
-        }
+        val route = ui.onNodeWithContentDescription("轨道票价2 元，", substring = true)
+        route.performScrollTo().performClick().assertIsSelected()
+        two.assertIsSelected()
+        ui.onNodeWithText("收起表格").performScrollTo().performClick()
+        assertTrue(visibleOrder().isEmpty())
+        ui.onNodeWithText("展开表格").performClick()
+        ui.onNodeWithText("按性价比排序").assertIsSelected()
+        route.assertIsSelected()
     }
 
     @Test

@@ -74,11 +74,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -310,18 +308,9 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         remember(origin, destination, rentalTiming) {
             androidx.compose.runtime.mutableStateMapOf<Int, Journey>()
         }
-    var ranked by
-        remember(origin, destination, rentalTiming) {
-            mutableStateOf(emptyMap<RoutePriority, Journey>())
-        }
-    var priority by rememberSaveable(origin, destination) { mutableStateOf<RoutePriority?>(null) }
-    val plan =
-        when {
-            !requested -> null
-            priority == RoutePriority.Cheapest -> ranked[RoutePriority.Cheapest] ?: plans[0]
-            priority != null -> ranked[priority]
-            else -> plans[selectedFare]
-        }
+    var sort by rememberSaveable { mutableStateOf(RouteSort.Time) }
+    var comparisonExpanded by rememberSaveable { mutableStateOf(false) }
+    val plan = if (requested) plans[selectedFare] else null
     var retry by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     val failedFares =
         remember(origin, destination, rentalTiming) {
@@ -388,10 +377,9 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         tapped = null
     }
     LaunchedEffect(picking) { if (picking != null) scroll.animateScrollTo(0) }
-    fun selectFare(amount: Int, source: RoutePriority? = null) {
+    fun selectFare(amount: Int) {
         HomePerformance.event("选择方案")
         selectedFare = amount
-        priority = source
         openAfterPlanning = false
         launchError = null
         requested = true
@@ -439,8 +427,6 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         } catch (e: Exception) {
             loadError = "离线路线读取失败，点规划按钮可重试"
         }
-        ranked = recommendations(plans.values)
-        priority?.let { ranked[it] }?.let { selectedFare = it.fare }
     }
     LaunchedEffect(plan, openAfterPlanning, error) {
         if (!openAfterPlanning) return@LaunchedEffect
@@ -517,11 +503,21 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                     baseline = plans[0],
                     journey = plan,
                 )
-                if (picking == null)
-                    RecommendedRoutes(ranked, plans[0], priority, error = loadError) { kind, route
-                        ->
-                        selectFare(route.fare, kind)
-                    }
+                if (picking == null) {
+                    RouteComparison(
+                        plans = plans.toMap(),
+                        sort = sort,
+                        expanded = comparisonExpanded,
+                        selectedFare = plan?.fare,
+                        pending = loadError == null && plans.size + failedFares.size < prices.size,
+                        onToggle = { comparisonExpanded = !comparisonExpanded },
+                        onSort = {
+                            sort = it
+                            comparisonExpanded = true
+                        },
+                        onSelect = ::selectFare,
+                    )
+                }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 plan?.let { result -> RouteCard(result, ::openNavigation) }
             }
@@ -647,126 +643,6 @@ private fun HomeHeader(info: () -> Unit) {
                 Icons.Default.Info,
                 contentDescription = "数据来源和使用说明",
                 modifier = Modifier.size(21.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun RecommendedRoutes(
-    ranked: Map<RoutePriority, Journey>,
-    base: Journey?,
-    selected: RoutePriority?,
-    error: String?,
-    select: (RoutePriority, Journey) -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    val routes =
-        RoutePriority.entries.map { kind ->
-            ranked[kind] ?: base?.takeIf { kind == RoutePriority.Cheapest }
-        }
-    val waiting = if (error == null) "计算中…" else "暂不可用"
-    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), color = colors.surface) {
-        Column(Modifier.padding(horizontal = 10.dp, vertical = 10.dp)) {
-            Row(
-                Modifier.fillMaxWidth().selectableGroup(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "方案对比",
-                    Modifier.weight(.83f),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.onSurfaceVariant,
-                )
-                RoutePriority.entries.forEachIndexed { index, kind ->
-                    val route = routes[index]
-                    val active = selected == kind
-                    Box(
-                        Modifier.weight(1f)
-                            .padding(horizontal = 2.dp)
-                            .background(
-                                if (active) colors.primary else colors.surfaceContainerHigh,
-                                RoundedCornerShape(12.dp),
-                            )
-                            .selectable(
-                                selected = active,
-                                enabled = route != null,
-                                role = Role.Tab,
-                                onClick = { route?.let { select(kind, it) } },
-                            )
-                            .heightIn(min = 46.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            kind.title,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.Center,
-                            color = if (active) colors.onPrimary else colors.onSurface,
-                        )
-                    }
-                }
-            }
-            ComparisonRow("全程用时", routes, missing = waiting) {
-                (if (it.hasEstimates) "粗估 " else "约 ") + "${it.minutes} 分钟"
-            }
-            ComparisonRow("轨道票价", routes) { "${it.fare} 元" }
-            ComparisonRow("全程距离", routes) { formatDistance(it.metres) }
-            ComparisonRow("步行距离", routes) { formatDistance(it.walkMetres) }
-            ComparisonRow("骑行距离", routes) { trip ->
-                formatDistance(
-                    trip.legs.sumOf { if (it.mode == TravelMode.Ride) it.path.metres else 0.0 }
-                )
-            }
-            ComparisonRow("乘坐轨道", routes) { trip ->
-                "${trip.legs.sumOf { it.train?.stops ?: 0 }} 站"
-            }
-            ComparisonRow("还车点", routes) { trip ->
-                if (trip.legs.any { it.mode == TravelMode.Ride }) trip.returnStation.displayName
-                else "—"
-            }
-            val same =
-                ranked.keys.groupBy { ranked.getValue(it).fare }.values.firstOrNull { it.size > 1 }
-            if (same != null)
-                Text(
-                    same.joinToString("、") { it.title } + "对应同一路线",
-                    modifier = Modifier.padding(top = 4.dp),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant,
-                )
-        }
-    }
-}
-
-@Composable
-private fun ComparisonRow(
-    label: String,
-    routes: List<Journey?>,
-    missing: String = "—",
-    value: (Journey) -> String,
-) {
-    val colors = MaterialTheme.colorScheme
-    HorizontalDivider(Modifier.padding(vertical = 1.dp), color = colors.outlineVariant)
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            label,
-            Modifier.weight(.83f),
-            style = MaterialTheme.typography.labelMedium,
-            color = colors.onSurfaceVariant,
-        )
-        routes.forEachIndexed { index, route ->
-            val cell = route?.let(value) ?: missing
-            Text(
-                cell,
-                modifier =
-                    Modifier.weight(1f).padding(horizontal = 2.dp).clearAndSetSemantics {
-                        contentDescription = "${RoutePriority.entries[index].title}，$label，$cell"
-                    },
-                textAlign = TextAlign.Center,
-                style = MaterialTheme.typography.bodySmall,
             )
         }
     }
