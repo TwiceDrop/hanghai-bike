@@ -12,15 +12,18 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
+import androidx.compose.ui.test.swipeUp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.LinkedBlockingQueue
@@ -101,7 +104,14 @@ class AmapHandoffTest {
             top.assertIsSelected()
         }
         val route = ui.onNodeWithContentDescription("轨道票价2 元，", substring = true)
-        route.performScrollTo().performClick().assertIsSelected()
+        // The nearest scroll container is horizontal. Reveal the row by scrolling the page.
+        repeat(5) {
+            if (!route.isDisplayed())
+                ui.onRoot().performTouchInput {
+                    swipeUp(startY = height * .82f, endY = height * .52f, durationMillis = 500)
+                }
+        }
+        route.assertIsDisplayed().performClick().assertIsSelected()
         two.assertIsSelected()
         ui.onNodeWithText("收起表格").performScrollTo().performClick()
         assertTrue(visibleOrder().isEmpty())
