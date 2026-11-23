@@ -11,3 +11,4 @@ ca1fbba349eb3e12ea0e418cd36e1f9753c2089c428d095e3abd992c6e04ed53  hanghai-bike-0
 482c0dad3b72c5be0688fb39dc0085d4c1c3ac3dd1a701383afa6851c333b5d0  hanghai-bike-0.5.8.apk
 dcfe5d3d0772cc976b644ead8b541eb545cb3ec592135aa04617ee47b3fc66ef  hanghai-bike-0.5.9.apk
 8f03d6e00a734c6b1672faf3a9ae6a7ef9ed36826c6ee9dbb8274be8bb3f4ed7  hanghai-bike-0.5.10.apk
+7385e6c8554c883683187ffc3d1cd5f6b6ad1b5c96cffbd2987612b40169dcd2  hanghai-bike-0.5.11.apk

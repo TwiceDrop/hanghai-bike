@@ -172,7 +172,7 @@ internal fun searchAmap(context: Context, text: String, point: GeoPoint? = null)
 internal class ImportedShops(context: Context) {
     private val prefs = context.getSharedPreferences("imported_places", Context.MODE_PRIVATE)
 
-    private fun read(): List<Place> {
+    fun all(): List<Place> {
         val rows = org.json.JSONArray(prefs.getString("places", "[]"))
         return List(rows.length()) {
             val item = rows.getJSONArray(it)
@@ -181,14 +181,18 @@ internal class ImportedShops(context: Context) {
     }
 
     fun remember(place: Place) {
-        val entries = (listOf(place) + read()).distinctBy { it.name to it.point }.take(60)
+        write((listOf(place) + all()).distinctBy { it.name to it.point }.take(60))
+    }
+
+    fun remove(place: Place): List<Place> {
+        val remaining = all().filterNot { it.name == place.name && it.point == place.point }
+        write(remaining)
+        return remaining
+    }
+
+    private fun write(entries: List<Place>) {
         val rows = org.json.JSONArray()
         for (p in entries) rows.put(org.json.JSONArray(listOf(p.name, p.point.lon, p.point.lat)))
         prefs.edit().putString("places", rows.toString()).apply()
-    }
-
-    fun matches(query: String): List<Place> {
-        val key = searchKey(query)
-        return read().filter { searchKey(it.name).contains(key) }.take(if (key.isBlank()) 3 else 6)
     }
 }

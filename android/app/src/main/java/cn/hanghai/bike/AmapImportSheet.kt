@@ -87,8 +87,8 @@ internal fun AmapImportSheet(
         updateText("")
     }
     fun confirm(plan: Boolean) {
-        if (a != null && a != origin) shops.remember(a)
-        if (b != null && b != destination) shops.remember(b)
+        (route?.start ?: start)?.let(shops::remember)
+        (route?.end ?: end)?.let(shops::remember)
         apply(a, b, plan)
     }
     ModalBottomSheet(
@@ -157,8 +157,8 @@ internal fun AmapImportSheet(
                 Text("分享中缺少${missing}，请核对下方地点。", style = MaterialTheme.typography.bodySmall)
                 TextButton(
                     onClick = {
-                        start = a
-                        end = b
+                        start = route.start ?: start
+                        end = route.end ?: end
                         changed = true
                         updateText("")
                         if (!openAmapPicker(context)) notice = "可粘贴另一个地点的分享链接。"

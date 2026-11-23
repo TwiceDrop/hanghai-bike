@@ -6,6 +6,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -877,12 +878,13 @@ private fun PlacePicker(
     var retryImport by remember { mutableIntStateOf(0) }
     var importMessage by remember { mutableStateOf<String?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
-    var city by rememberSaveable(endpoint) { mutableStateOf("全部") }
+    var tab by rememberSaveable(endpoint, initialText) { mutableStateOf("全部") }
+    val showSaved = tab == "已导入"
     val shops = remember(context) { ImportedShops(context) }
-    val saved = remember(query, city) { if (city == "全部") shops.matches(query) else emptyList() }
-    val link = remember(query) { mapShareLink(query) }
-    val direct = remember(query, rawGcj) { parseMapPlace(query, rawGcj) }
-    val lookup = lookupAmapShare(query, retryImport)
+    val input = if (showSaved) "" else query
+    val link = remember(input) { mapShareLink(input) }
+    val direct = remember(input, rawGcj) { parseMapPlace(input, rawGcj) }
+    val lookup = lookupAmapShare(input, retryImport)
     val parsed =
         when (val result = lookup.share) {
             is AmapShare.Pin -> result.place
@@ -901,14 +903,15 @@ private fun PlacePicker(
     }
     var results by remember { mutableStateOf(emptyList<MapPlace>()) }
     var busy by remember { mutableStateOf(true) }
-    LaunchedEffect(store, query, city, around) {
+    LaunchedEffect(store, query, tab, around) {
+        if (showSaved) return@LaunchedEffect
         busy = true
         kotlinx.coroutines.delay(140)
         results =
             if (link != null || direct != null) emptyList()
             else
                 withContext(Dispatchers.IO) {
-                    measureHome(HomeWork.Search) { store.search(query, around, city) }
+                    measureHome(HomeWork.Search) { store.search(query, around, tab) }
                 }
         busy = false
     }
@@ -928,7 +931,7 @@ private fun PlacePicker(
                 Text("选择${endpoint.label}", style = MaterialTheme.typography.headlineSmall)
                 TextButton(onClick = onMap) { Text("地图选点") }
             }
-            if (endpoint == Endpoint.Destination) {
+            if (!showSaved && endpoint == Endpoint.Destination) {
                 Text("在高德的地点详情点「分享 → 复制链接」，回来后粘贴为终点。", style = MaterialTheme.typography.bodySmall)
                 Button(
                     onClick = {
@@ -960,15 +963,26 @@ private fun PlacePicker(
                 },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("搜店名、地址，或粘贴高德分享、经纬度") },
+                placeholder = { Text(if (showSaved) "搜索已导入的地址" else "搜店名、地址，或粘贴高德分享、经纬度") },
                 leadingIcon = { Icon(Icons.Default.Search, null) },
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (item in listOf("全部", "杭州", "海宁")) FilterChip(
-                    city == item,
-                    { city = item },
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (item in listOf("全部", "杭州", "海宁", "已导入")) FilterChip(
+                    tab == item,
+                    {
+                        pasteAsDestination = null
+                        tab = item
+                    },
                     { Text(item) },
                 )
+            }
+            if (showSaved) {
+                ImportedPlaceList(shops, query, select)
+                Spacer(Modifier.height(10.dp))
+                return@Column
             }
             if (direct != null && link == null)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1002,15 +1016,10 @@ private fun PlacePicker(
                 }
             if (link != null || imported != null) Spacer(Modifier.height(2.dp))
             else if (busy) Text("正在查找…", Modifier.padding(10.dp))
-            else if (query.isBlank() && results.isEmpty() && saved.isEmpty())
-                Spacer(Modifier.height(2.dp))
-            else if (results.isEmpty() && saved.isEmpty())
-                Text("本地未收录，可去高德搜店名，再分享给杭海骑行。", Modifier.padding(10.dp))
+            else if (query.isBlank() && results.isEmpty()) Spacer(Modifier.height(2.dp))
+            else if (results.isEmpty()) Text("本地未收录，可去高德搜店名，再分享给杭海骑行。", Modifier.padding(10.dp))
             else
                 LazyColumn(Modifier.heightIn(max = 430.dp)) {
-                    items(saved) { place ->
-                        TextButton(onClick = { select(place) }) { Text("${place.name} · 已导入") }
-                    }
                     items(results) { hit ->
                         Surface(
                             onClick = { select(hit.place) },
@@ -1031,6 +1040,47 @@ private fun PlacePicker(
                     }
                 }
             Spacer(Modifier.height(10.dp))
+        }
+    }
+}
+
+@Composable
+private fun ImportedPlaceList(shops: ImportedShops, query: String, select: (Place) -> Unit) {
+    var saved by remember(shops) { mutableStateOf(shops.all()) }
+    val matches =
+        remember(saved, query) {
+            val key = searchKey(query)
+            saved.filter { searchKey(it.name).contains(key) }
+        }
+    if (matches.isEmpty()) {
+        Text(if (saved.isEmpty()) "还没有导入的地址" else "没有找到匹配的已导入地址", Modifier.padding(10.dp))
+        return
+    }
+    LazyColumn(Modifier.heightIn(max = 430.dp)) {
+        items(matches) { place ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Surface(onClick = { select(place) }, modifier = Modifier.weight(1f)) {
+                    Column(Modifier.padding(vertical = 9.dp, horizontal = 6.dp)) {
+                        Text(place.name, style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            String.format(
+                                Locale.ROOT,
+                                "GPS %.5f, %.5f",
+                                place.point.lon,
+                                place.point.lat,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = { saved = shops.remove(place) },
+                    modifier = Modifier.semantics { contentDescription = "删除${place.name}" },
+                ) {
+                    Text("删除", color = MaterialTheme.colorScheme.error)
+                }
+            }
         }
     }
 }
