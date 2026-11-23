@@ -70,7 +70,7 @@ class AmapHandoffTest {
                         )
                     )
             }
-            ui.onNodeWithText("粘贴为起点").performScrollTo().performClick()
+            ui.onNodeWithText("粘贴为起点").assertIsDisplayed().performClick()
             ui.waitUntil(120_000) {
                 ui.onAllNodesWithText("当前位置测试").fetchSemanticsNodes().isNotEmpty()
             }
