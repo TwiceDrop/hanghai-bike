@@ -38,6 +38,10 @@ class AmapHandoffTest {
 
     @Test
     fun importedShopCanSwitchHorizontalFareTabs() {
+        fun waitText(text: String) {
+            ui.waitUntil(120_000) { ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+        }
+        waitText("按时间排序")
         val ctx = ui.activity
         val send =
             Intent(ctx, MainActivity::class.java)
@@ -49,9 +53,6 @@ class AmapHandoffTest {
                 )
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         ui.runOnUiThread { ctx.startActivity(send) }
-        fun waitText(text: String) {
-            ui.waitUntil(120_000) { ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
-        }
         waitText("选作终点")
         ui.onNodeWithText("选作终点").performClick()
         waitText("使用测试小吃铺")
