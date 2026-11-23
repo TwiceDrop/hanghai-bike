@@ -13,6 +13,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -74,12 +75,23 @@ class AmapHandoffTest {
         }
         top.performScrollTo().performClick().assertIsSelected()
         ui.onNodeWithText("轨道接驳 · 7 元", substring = true).assertExists()
-        ui.waitUntil(180_000) { ui.onAllNodesWithText("计算中…").fetchSemanticsNodes().isEmpty() }
+        ui.waitUntil(180_000) {
+            ui.onAllNodesWithContentDescription("计算中…", substring = true)
+                .fetchSemanticsNodes()
+                .isEmpty()
+        }
         for (kind in RoutePriority.entries) {
             val card = ui.onNodeWithText(kind.title).performScrollTo()
-            val texts = card.fetchSemanticsNode().config[SemanticsProperties.Text]
-            val fare = texts.map { it.text }.single { it.startsWith("轨道票 ") }.removePrefix("轨道票 ")
-            card.performClick()
+            val cell = ui.onNodeWithContentDescription("${kind.title}，轨道票价，", substring = true)
+            val fare =
+                cell
+                    .fetchSemanticsNode()
+                    .config[SemanticsProperties.ContentDescription]
+                    .single()
+                    .substringAfterLast('，')
+            ui.onNodeWithContentDescription("${kind.title}，步行距离，", substring = true).assertExists()
+            ui.onNodeWithContentDescription("${kind.title}，还车点，", substring = true).assertExists()
+            card.performClick().assertIsSelected()
             ui.onNodeWithText(fare).assertIsSelected()
         }
     }

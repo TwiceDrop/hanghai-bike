@@ -74,9 +74,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -269,9 +271,9 @@ private fun LoadScreen(failed: Boolean) {
     }
 }
 
-private enum class Endpoint(val label: String) {
-    Origin("起点"),
-    Destination("终点"),
+internal enum class Endpoint(val label: String, val mark: String, val tint: Color) {
+    Origin("起点", "起", Color(0xFF0068C9)),
+    Destination("终点", "终", Color(0xFFC12D41)),
 }
 
 private val PlaceSaver =
@@ -464,11 +466,6 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                 Modifier.weight(1f).verticalScroll(scroll).padding(bottom = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (picking == null)
-                    RecommendedRoutes(ranked, plans[0], priority, error = loadError) { kind, route
-                        ->
-                        selectFare(route.fare, kind)
-                    }
                 RouteMap(
                     data.map,
                     data.stationOverview,
@@ -520,6 +517,11 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                     baseline = plans[0],
                     journey = plan,
                 )
+                if (picking == null)
+                    RecommendedRoutes(ranked, plans[0], priority, error = loadError) { kind, route
+                        ->
+                        selectFare(route.fare, kind)
+                    }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 plan?.let { result -> RouteCard(result, ::openNavigation) }
             }
@@ -659,49 +661,114 @@ private fun RecommendedRoutes(
     select: (RoutePriority, Journey) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            for (kind in RoutePriority.entries) {
-                val route = ranked[kind] ?: base?.takeIf { kind == RoutePriority.Cheapest }
-                val active = selected == kind
-                Surface(
-                    onClick = { route?.let { select(kind, it) } },
-                    enabled = route != null,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (active) colors.primaryContainer else colors.surface,
-                    contentColor = if (active) colors.onPrimaryContainer else colors.onSurface,
-                ) {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 7.dp)) {
+    val routes =
+        RoutePriority.entries.map { kind ->
+            ranked[kind] ?: base?.takeIf { kind == RoutePriority.Cheapest }
+        }
+    val waiting = if (error == null) "计算中…" else "暂不可用"
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), color = colors.surface) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 10.dp)) {
+            Row(
+                Modifier.fillMaxWidth().selectableGroup(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "方案对比",
+                    Modifier.weight(.83f),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.onSurfaceVariant,
+                )
+                RoutePriority.entries.forEachIndexed { index, kind ->
+                    val route = routes[index]
+                    val active = selected == kind
+                    Box(
+                        Modifier.weight(1f)
+                            .padding(horizontal = 2.dp)
+                            .background(
+                                if (active) colors.primary else colors.surfaceContainerHigh,
+                                RoundedCornerShape(12.dp),
+                            )
+                            .selectable(
+                                selected = active,
+                                enabled = route != null,
+                                role = Role.Tab,
+                                onClick = { route?.let { select(kind, it) } },
+                            )
+                            .heightIn(min = 46.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         Text(
                             kind.title,
                             style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            route?.let { "轨道票 ${it.fare} 元" }
-                                ?: if (error == null) "计算中…" else "暂不可用",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        Text(
-                            route
-                                ?.let {
-                                    (if (it.hasEstimates) "粗估 " else "约 ") + "${it.minutes} 分钟"
-                                }
-                                .orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                            color = if (active) colors.onPrimary else colors.onSurface,
                         )
                     }
                 }
             }
+            ComparisonRow("全程用时", routes, missing = waiting) {
+                (if (it.hasEstimates) "粗估 " else "约 ") + "${it.minutes} 分钟"
+            }
+            ComparisonRow("轨道票价", routes) { "${it.fare} 元" }
+            ComparisonRow("全程距离", routes) { formatDistance(it.metres) }
+            ComparisonRow("步行距离", routes) { formatDistance(it.walkMetres) }
+            ComparisonRow("骑行距离", routes) { trip ->
+                formatDistance(
+                    trip.legs.sumOf { if (it.mode == TravelMode.Ride) it.path.metres else 0.0 }
+                )
+            }
+            ComparisonRow("乘坐轨道", routes) { trip ->
+                "${trip.legs.sumOf { it.train?.stops ?: 0 }} 站"
+            }
+            ComparisonRow("还车点", routes) { trip ->
+                if (trip.legs.any { it.mode == TravelMode.Ride }) trip.returnStation.displayName
+                else "—"
+            }
+            val same =
+                ranked.keys.groupBy { ranked.getValue(it).fare }.values.firstOrNull { it.size > 1 }
+            if (same != null)
+                Text(
+                    same.joinToString("、") { it.title } + "对应同一路线",
+                    modifier = Modifier.padding(top = 4.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                )
         }
-        val same =
-            ranked.keys.groupBy { ranked.getValue(it).fare }.values.firstOrNull { it.size > 1 }
-        if (same != null)
+    }
+}
+
+@Composable
+private fun ComparisonRow(
+    label: String,
+    routes: List<Journey?>,
+    missing: String = "—",
+    value: (Journey) -> String,
+) {
+    val colors = MaterialTheme.colorScheme
+    HorizontalDivider(Modifier.padding(vertical = 1.dp), color = colors.outlineVariant)
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            Modifier.weight(.83f),
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.onSurfaceVariant,
+        )
+        routes.forEachIndexed { index, route ->
+            val cell = route?.let(value) ?: missing
             Text(
-                same.joinToString("、") { it.title } + "对应同一路线",
-                style = MaterialTheme.typography.labelSmall,
+                cell,
+                modifier =
+                    Modifier.weight(1f).padding(horizontal = 2.dp).clearAndSetSemantics {
+                        contentDescription = "${RoutePriority.entries[index].title}，$label，$cell"
+                    },
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodySmall,
             )
+        }
     }
 }
 
@@ -740,8 +807,8 @@ private fun TripPicker(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    EndpointRow(Endpoint.Origin, origin, true) { onSelect(Endpoint.Origin) }
-                    EndpointRow(Endpoint.Destination, destination, false) {
+                    EndpointRow(Endpoint.Origin, origin) { onSelect(Endpoint.Origin) }
+                    EndpointRow(Endpoint.Destination, destination) {
                         onSelect(Endpoint.Destination)
                     }
                 }
@@ -881,13 +948,12 @@ private fun FareTabs(
 }
 
 @Composable
-private fun EndpointRow(endpoint: Endpoint, station: Place, first: Boolean, clicked: () -> Unit) {
-    val tint = if (first) HangzhouGreen else HainingPurple
+private fun EndpointRow(endpoint: Endpoint, station: Place, clicked: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Surface(
         onClick = clicked,
         shape =
-            if (first) RoundedCornerShape(16.dp, 16.dp, 6.dp, 6.dp)
+            if (endpoint == Endpoint.Origin) RoundedCornerShape(16.dp, 16.dp, 6.dp, 6.dp)
             else RoundedCornerShape(6.dp, 6.dp, 16.dp, 16.dp),
         color = colors.surfaceContainer,
         modifier = Modifier.fillMaxWidth().semantics { contentDescription = "选择${endpoint.label}" },
@@ -896,10 +962,10 @@ private fun EndpointRow(endpoint: Endpoint, station: Place, first: Boolean, clic
             Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Surface(Modifier.size(29.dp), shape = CircleShape, color = tint) {
+            Surface(Modifier.size(29.dp), shape = CircleShape, color = endpoint.tint) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
-                        if (first) "起" else "终",
+                        endpoint.mark,
                         color = Color.White,
                         style = MaterialTheme.typography.labelMedium,
                     )

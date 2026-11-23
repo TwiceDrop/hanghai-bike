@@ -471,8 +471,6 @@ internal fun RouteMap(
                         }
                     }
                 if (route != null || picking != null) {
-                    drawPin(camera.offset(origin.point, size), HangzhouGreen, "起", 11f)
-                    drawPin(camera.offset(destination.point, size), HainingPurple, "终", 11f)
                     route
                         ?.takeIf {
                             it.fare == 0 || it.legs.any { leg -> leg.mode == TravelMode.Ride }
@@ -481,6 +479,18 @@ internal fun RouteMap(
                         ?.let {
                             drawPin(camera.offset(it.point, size), rideColor(it.city), "还", 10f)
                         }
+                    drawPin(
+                        camera.offset(origin.point, size),
+                        Endpoint.Origin.tint,
+                        Endpoint.Origin.mark,
+                        11f,
+                    )
+                    drawPin(
+                        camera.offset(destination.point, size),
+                        Endpoint.Destination.tint,
+                        Endpoint.Destination.mark,
+                        11f,
+                    )
                 }
                 val metres = scaleLengths.lastOrNull { it < camera.widthMetres / 3 } ?: 5
                 val scale = size.width * metres.toFloat() / camera.widthMetres.toFloat()
