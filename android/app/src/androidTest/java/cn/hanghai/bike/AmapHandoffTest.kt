@@ -37,6 +37,51 @@ class AmapHandoffTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
     @Test
+    fun myLocationOpensAmapAndPastesOnlyTheOrigin() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val outgoing = LinkedBlockingQueue<Intent>()
+        val monitor =
+            object : ActivityMonitor() {
+                override fun onStartActivity(intent: Intent): ActivityResult? {
+                    if (intent.`package` != "com.autonavi.minimap") return null
+                    outgoing.add(Intent(intent))
+                    return ActivityResult(Activity.RESULT_OK, null)
+                }
+            }
+        instrumentation.addMonitor(monitor)
+        try {
+            ui.waitUntil(120_000) {
+                ui.onAllNodesWithContentDescription("去高德搜我的位置").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithContentDescription("去高德搜我的位置").performScrollTo().performClick()
+            val uri = outgoing.remove().data!!
+            assertEquals("arroundpoi", uri.host)
+            assertEquals("我的位置", uri.getQueryParameter("keywords"))
+            assertNull(uri.getQueryParameter("lat"))
+            assertNull(uri.getQueryParameter("lon"))
+            val context = ui.activity
+            ui.runOnUiThread {
+                context
+                    .getSystemService(android.content.ClipboardManager::class.java)
+                    .setPrimaryClip(
+                        android.content.ClipData.newPlainText(
+                            "我的位置",
+                            "【当前位置测试】 https://uri.amap.com/marker?position=120.39,30.44",
+                        )
+                    )
+            }
+            ui.onNodeWithText("粘贴为起点").performScrollTo().performClick()
+            ui.waitUntil(120_000) {
+                ui.onAllNodesWithText("当前位置测试").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithText("海宁高铁西站附近").assertExists()
+            ui.onNodeWithText("粘贴为起点").assertDoesNotExist()
+        } finally {
+            instrumentation.removeMonitor(monitor)
+        }
+    }
+
+    @Test
     fun pastedRoutePlansBothEndpoints() {
         ui.waitUntil(120_000) { ui.onAllNodesWithText("粘贴高德分享").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("粘贴高德分享").performScrollTo().performClick()

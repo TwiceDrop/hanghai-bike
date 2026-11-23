@@ -325,12 +325,17 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     var importingTrip by rememberSaveable { mutableStateOf(false) }
     var tripText by rememberSaveable { mutableStateOf("") }
     var choosing by rememberSaveable { mutableStateOf<Endpoint?>(null) }
+    var usingAmapLocation by rememberSaveable { mutableStateOf(false) }
     var picking by rememberSaveable { mutableStateOf<Endpoint?>(null) }
     LaunchedEffect(shared) {
         if (shared != null) {
-            tripText = shared
-            importingTrip = true
-            choosing = null
+            if (usingAmapLocation && choosing == Endpoint.Origin) {
+                importText = shared
+            } else {
+                tripText = shared
+                importingTrip = true
+                choosing = null
+            }
             picking = null
             openAfterPlanning = false
             consumed()
@@ -487,7 +492,23 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                         picking = null
                         openAfterPlanning = false
                         importText = ""
+                        usingAmapLocation = false
                         choosing = it
+                    },
+                    onMyLocation = {
+                        picking = null
+                        openAfterPlanning = false
+                        importText = ""
+                        choosing = Endpoint.Origin
+                        usingAmapLocation = true
+                        if (!searchAmap(context, "我的位置") && !openAmapPicker(context)) {
+                            android.widget.Toast.makeText(
+                                    context,
+                                    "未找到高德地图，可粘贴已有分享或在地图上选点。",
+                                    android.widget.Toast.LENGTH_LONG,
+                                )
+                                .show()
+                        }
                     },
                     onImport = { launch ->
                         tripText = ""
@@ -588,6 +609,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             importText,
             which,
             if (which == Endpoint.Origin) origin else destination,
+            usingAmapLocation && which == Endpoint.Origin,
             { choosing = null },
             {
                 choosing = null
@@ -681,6 +703,7 @@ private fun TripPicker(
     onSelect: (Endpoint) -> Unit,
     onSwap: () -> Unit,
     onImport: (Boolean) -> Unit,
+    onMyLocation: () -> Unit,
     onPlan: () -> Unit,
     prices: List<Int>,
     selectedFare: Int,
@@ -718,7 +741,7 @@ private fun TripPicker(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    EndpointRow(Endpoint.Origin, origin) { onSelect(Endpoint.Origin) }
+                    EndpointRow(Endpoint.Origin, origin, onMyLocation) { onSelect(Endpoint.Origin) }
                     EndpointRow(Endpoint.Destination, destination) {
                         onSelect(Endpoint.Destination)
                     }
@@ -859,7 +882,12 @@ private fun FareTabs(
 }
 
 @Composable
-private fun EndpointRow(endpoint: Endpoint, station: Place, clicked: () -> Unit) {
+private fun EndpointRow(
+    endpoint: Endpoint,
+    station: Place,
+    onMyLocation: (() -> Unit)? = null,
+    clicked: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     Surface(
         onClick = clicked,
@@ -897,6 +925,13 @@ private fun EndpointRow(endpoint: Endpoint, station: Place, clicked: () -> Unit)
                     fontWeight = FontWeight.Medium,
                 )
             }
+            if (onMyLocation != null)
+                TextButton(
+                    onClick = onMyLocation,
+                    modifier = Modifier.semantics { contentDescription = "去高德搜我的位置" },
+                ) {
+                    Text("我的位置")
+                }
             Icon(
                 Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 null,
@@ -1007,6 +1042,7 @@ private fun PlacePicker(
     initialText: String,
     endpoint: Endpoint,
     current: Place,
+    usingAmapLocation: Boolean,
     dismiss: () -> Unit,
     onMap: () -> Unit,
     select: (Place) -> Unit,
@@ -1028,6 +1064,15 @@ private fun PlacePicker(
             is AmapShare.Route -> if (endpoint == Endpoint.Origin) result.start else result.end
             null -> null
         }
+    var pasteAsOrigin by rememberSaveable(endpoint, initialText) { mutableStateOf<String?>(null) }
+    val imported = if (link == null) direct else parsed
+    LaunchedEffect(pasteAsOrigin, imported) {
+        if (usingAmapLocation && pasteAsOrigin == query && imported != null) {
+            pasteAsOrigin = null
+            shops.remember(imported)
+            select(imported)
+        }
+    }
     var results by remember { mutableStateOf(emptyList<MapPlace>()) }
     var busy by remember { mutableStateOf(true) }
     LaunchedEffect(store, query, city, current) {
@@ -1057,9 +1102,39 @@ private fun PlacePicker(
                 Text("选择${endpoint.label}", style = MaterialTheme.typography.headlineSmall)
                 TextButton(onClick = onMap) { Text("地图选点") }
             }
+            if (usingAmapLocation) {
+                Text(
+                    "在高德打开「我的位置」，点「分享 → 复制链接」，回到这里设为起点。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Button(
+                    onClick = {
+                        val clipboard = readSharedClipboard(context)
+                        if (clipboard.isNullOrBlank()) importMessage = "剪贴板没有分享链接，可在下方长按粘贴。"
+                        else {
+                            query = clipboard
+                            pasteAsOrigin = clipboard
+                            importMessage =
+                                if (
+                                    mapShareLink(clipboard) == null &&
+                                        parseMapPlace(clipboard) == null
+                                )
+                                    "请复制高德地点的分享链接。"
+                                else null
+                            retryImport++
+                        }
+                    }
+                ) {
+                    Text("粘贴为起点")
+                }
+            }
             OutlinedTextField(
                 value = query,
-                onValueChange = { query = it.take(5000) },
+                onValueChange = {
+                    pasteAsOrigin = null
+                    importMessage = null
+                    query = it.take(5000)
+                },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 placeholder = { Text("搜店名、地址，或粘贴高德分享、经纬度") },
@@ -1077,7 +1152,6 @@ private fun PlacePicker(
                     FilterChip(rawGcj, { rawGcj = true }, { Text("高德坐标") })
                     FilterChip(!rawGcj, { rawGcj = false }, { Text("GPS 坐标") })
                 }
-            val imported = if (link == null) direct else parsed
             if (imported != null)
                 Button(
                     onClick = {

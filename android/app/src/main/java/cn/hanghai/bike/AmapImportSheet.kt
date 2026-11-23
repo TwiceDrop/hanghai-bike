@@ -1,6 +1,7 @@
 package cn.hanghai.bike
 
 import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -16,6 +17,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 
 internal data class ShareLookup(val share: AmapShare? = null, val message: String? = null)
+
+internal fun readSharedClipboard(context: Context): String? {
+    val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip ?: return null
+    if (clip.itemCount == 0) return null
+    val item = clip.getItemAt(0)
+    return (item.text?.toString()?.takeIf { it.isNotBlank() } ?: item.uri?.toString())?.take(5000)
+}
 
 @Composable
 internal fun lookupAmapShare(query: String, retry: Int = 0): ShareLookup {
@@ -109,13 +117,7 @@ internal fun AmapImportSheet(
                 }
                 FilledTonalButton(
                     onClick = {
-                        val clip =
-                            context.getSystemService(ClipboardManager::class.java)?.primaryClip
-                        val value =
-                            clip
-                                ?.takeIf { it.itemCount > 0 }
-                                ?.getItemAt(0)
-                                ?.let { it.text?.toString() ?: it.uri?.toString() }
+                        val value = readSharedClipboard(context)
                         if (value.isNullOrBlank()) notice = "剪贴板没有文字，可在下方长按粘贴。"
                         else {
                             updateText(value)

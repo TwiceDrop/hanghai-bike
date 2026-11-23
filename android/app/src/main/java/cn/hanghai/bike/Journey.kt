@@ -2,6 +2,8 @@ package cn.hanghai.bike
 
 import kotlin.math.ceil
 
+private const val WALK_METRES_PER_MINUTE = 75.0
+
 data class Place(val point: GeoPoint, val name: String, val stationId: String? = null)
 
 fun Station.asPlace() = Place(point, displayName, id)
@@ -37,22 +39,19 @@ data class Journey(
         legs
             .filter { it.mode == TravelMode.Transfer || it.mode == TravelMode.Walk }
             .sumOf { it.path.metres }
-    val minutes =
-        ceil(
-                legs.sumOf { leg ->
-                    when (leg.mode) {
-                        TravelMode.Ride -> leg.path.planningMetres() / BIKE_METRES_PER_MINUTE
-                        TravelMode.Rail -> (leg.train?.seconds ?: 0) / 60.0
-                        TravelMode.Walk,
-                        TravelMode.Transfer -> leg.path.planningMetres() / 75.0
-                    }
-                } +
-                    legs.count { it.renewAfter } * 2 +
-                    (if (fare > 0) 7 else 0) +
-                    legs.count { it.mode == TravelMode.Transfer } * 4
-            )
-            .toInt()
-            .coerceAtLeast(if (legs.isEmpty()) 0 else 1)
+    internal val travelMinutes =
+        legs.sumOf { leg ->
+            when (leg.mode) {
+                TravelMode.Ride -> leg.path.planningMetres() / BIKE_METRES_PER_MINUTE
+                TravelMode.Rail -> (leg.train?.seconds ?: 0) / 60.0
+                TravelMode.Walk,
+                TravelMode.Transfer -> leg.path.planningMetres() / WALK_METRES_PER_MINUTE
+            }
+        } +
+            legs.count { it.renewAfter } * 2 +
+            (if (fare > 0) 7 else 0) +
+            legs.count { it.mode == TravelMode.Transfer } * 4
+    val minutes = ceil(travelMinutes).toInt().coerceAtLeast(if (legs.isEmpty()) 0 else 1)
     val points = legs.flatMap { it.path.points }
 }
 
@@ -130,13 +129,22 @@ class JourneyPlanner(
     }
 
     internal fun railAccess(from: Place, to: Place, timing: RentalTiming): List<JourneyLeg> {
-        if (from.point.distanceTo(to.point) < 1) return emptyList()
-        if (from.point.distanceTo(to.point) <= 1000) {
-            walks.path(from.point, to.point, 1500.0)?.let {
-                return listOf(JourneyLeg(from, to, TravelMode.Walk, it))
-            }
-        }
-        return plan(from, to, timing).legs
+        val distance = from.point.distanceTo(to.point)
+        if (distance < 1) return emptyList()
+        val rental = plan(from, to, timing)
+        if (rental.legs.none { it.mode == TravelMode.Ride }) return rental.legs
+
+        // Even a straight walk cannot beat a faster, verified rental connection.
+        val walkLimit =
+            if (rental.hasEstimates) 5000.0
+            else minOf(5000.0, rental.travelMinutes * WALK_METRES_PER_MINUTE)
+        if (distance > walkLimit) return rental.legs
+        val walk = walks.path(from.point, to.point, walkLimit) ?: return rental.legs
+        return if (
+            rental.hasEstimates || walk.metres / WALK_METRES_PER_MINUTE <= rental.travelMinutes
+        )
+            listOf(JourneyLeg(from, to, TravelMode.Walk, walk))
+        else rental.legs
     }
 
     @JvmOverloads

@@ -145,15 +145,19 @@ internal fun parsePin(uri: Uri, name: String?): Place? {
     )
 }
 
-internal fun searchAmap(context: Context, text: String, point: GeoPoint): Boolean {
+internal fun searchAmap(context: Context, text: String, point: GeoPoint? = null): Boolean {
     val uri =
         Uri.parse("androidamap://arroundpoi")
             .buildUpon()
             .appendQueryParameter("sourceApplication", "杭海骑行")
             .appendQueryParameter("keywords", text)
-            .appendQueryParameter("lat", point.lat.toString())
-            .appendQueryParameter("lon", point.lon.toString())
-            .appendQueryParameter("dev", "1")
+            .apply {
+                if (point != null) {
+                    appendQueryParameter("lat", point.lat.toString())
+                    appendQueryParameter("lon", point.lon.toString())
+                    appendQueryParameter("dev", "1")
+                }
+            }
             .build()
     return try {
         context.startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage("com.autonavi.minimap"))

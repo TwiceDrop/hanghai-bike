@@ -99,6 +99,39 @@ class MultimodalTest {
     }
 
     @Test
+    fun changanRailConnectionComparesStationRidesWithDirectWalking() {
+        val rail = RailNetwork(context.assets)
+        val entry = rail.stations.single { it.name == "长安(东方学院)" }
+        val dock = catalog.stations.single { it.name == "长安1202越川路汉帛路口" }
+        val start = Place(dock.point, "越川路汉帛路口")
+        val end = rail.stations.single { it.name == "九堡" }
+        val timing = RentalTiming(48)
+        val walk = WalkNetwork.load(context).path(start.point, entry.point)!!
+        assertTrue(start.point.distanceTo(entry.point) < 1000 && walk.metres > 1150)
+        for ((from, to) in listOf(start to entry, entry to start)) {
+            val access = planner.railAccess(from, to, timing)
+            assertTrue(access.any { it.mode == TravelMode.Ride && !it.path.straightLine })
+            assertEquals(from.point, access.first().from.point)
+            assertEquals(to.point, access.last().to.point)
+            for ((left, right) in access.zipWithNext()) assertEquals(
+                left.to.point,
+                right.from.point,
+            )
+        }
+        val route =
+            rail
+                .FarePlanner(planner.plan(start, end, timing), planner, catalog, listOf(0, 5))
+                .plan(5)
+        val firstLegs = route.legs.takeWhile { it.mode != TravelMode.Rail }
+        assertEquals(5, route.fare)
+        assertEquals(entry, firstLegs.last().to)
+        assertTrue(firstLegs.any { it.mode == TravelMode.Ride && it.to.stationId != null })
+        assertEquals(TravelMode.Walk, firstLegs.last().mode)
+        val nearby = Place(GeoPoint(entry.point.lon + 0.00010, entry.point.lat), "站口附近")
+        assertEquals(TravelMode.Walk, planner.railAccess(nearby, entry, timing).single().mode)
+    }
+
+    @Test
     fun longRentalGetsRoutableIntermediateStation() {
         fun station(p: GeoPoint) =
             catalog.stations
