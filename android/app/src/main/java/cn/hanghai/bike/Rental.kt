@@ -3,12 +3,25 @@ package cn.hanghai.bike
 import kotlin.math.abs
 
 internal const val BIKE_METRES_PER_MINUTE = 235.0
-private const val TARGET = 48 * BIKE_METRES_PER_MINUTE
-private const val LIMIT = 55 * BIKE_METRES_PER_MINUTE
+
+data class RentalTiming(val rideLimitMinutes: Int = DEFAULT_LIMIT) {
+    companion object {
+        const val DEFAULT_LIMIT = 55
+        val limits = 15..60
+    }
+
+    init {
+        require(rideLimitMinutes in limits)
+    }
+
+    internal val limitMetres = rideLimitMinutes * BIKE_METRES_PER_MINUTE
+    // Preserve the previous 48-minute target at the default 55-minute limit.
+    internal val targetMetres = limitMetres * 48.0 / DEFAULT_LIMIT
+}
 
 internal fun RidePath.planningMetres() = metres * if (straightLine) 1.35 else 1.0
 
-internal fun RidePath.needsRenewal() = planningMetres() > LIMIT
+internal fun RidePath.needsRenewal(timing: RentalTiming) = planningMetres() > timing.limitMetres
 
 /** Split on the actual route. Both directions of the side trip must be rideable. */
 internal class RentalStops(catalog: Catalog, private val bikes: Planner) {
@@ -16,47 +29,62 @@ internal class RentalStops(catalog: Catalog, private val bikes: Planner) {
 
     private data class Candidate(val station: Station, val index: Int, val cost: Double)
 
-    fun split(leg: JourneyLeg): List<JourneyLeg> {
-        if (!leg.path.needsRenewal()) return listOf(leg)
-        val remaining = ArrayDeque<JourneyLeg>()
+    fun split(leg: JourneyLeg, timing: RentalTiming): List<JourneyLeg> {
+        if (!leg.path.needsRenewal(timing)) return listOf(leg)
         val result = mutableListOf<JourneyLeg>()
         val used = mutableSetOf(leg.from.stationId, leg.to.stationId)
-        remaining.add(leg)
-        while (remaining.isNotEmpty()) {
-            val current = remaining.removeFirst()
-            val parts = if (current.path.needsRenewal()) cut(current, used) else null
-            if (parts == null) {
-                result.add(current)
-            } else {
-                used.add(parts.first.to.stationId)
-                remaining.addFirst(parts.second)
-                remaining.addFirst(parts.first)
-            }
+        var current = leg
+        while (current.path.needsRenewal(timing)) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            val parts =
+                cut(current, used, timing, timing.limitMetres)
+                    // A sparse first stretch can exceed a short preference. Keep finding later
+                    // stops.
+                    ?: if (timing.rideLimitMinutes < RentalTiming.limits.last) {
+                        val fallback =
+                            minOf(
+                                RentalTiming.limits.last * BIKE_METRES_PER_MINUTE,
+                                current.path.planningMetres() - 1000,
+                            )
+                        if (fallback > timing.limitMetres) cut(current, used, timing, fallback)
+                        else null
+                    } else null
+            if (parts == null) break
+            result.add(parts.first)
+            used.add(parts.first.to.stationId)
+            current = parts.second
         }
+        result.add(current)
         return result
     }
 
-    private fun cut(leg: JourneyLeg, used: Set<String?>): Pair<JourneyLeg, JourneyLeg>? {
+    private fun cut(
+        leg: JourneyLeg,
+        used: Set<String?>,
+        timing: RentalTiming,
+        limit: Double,
+    ): Pair<JourneyLeg, JourneyLeg>? {
         val route = leg.path
         val shape = route.points
         val candidates = mutableListOf<Candidate>()
         val stations = byCity[leg.city].orEmpty()
+        val earliest = minOf(2200.0, timing.limitMetres / 3)
         var distance = 0.0
         var lastSample = -1000.0
         fun sample(point: GeoPoint, at: Double, index: Int) {
-            if (at < 2200 || at > LIMIT || at - lastSample < 320) return
+            if (at < earliest || at > limit || at - lastSample < 320) return
             lastSample = at
             for (s in stations) {
                 val gap = s.point.distanceTo(point)
-                if (gap <= 1250 && s.id !in used && at + gap < LIMIT)
-                    candidates.add(Candidate(s, index, gap * 3 + abs(TARGET - at)))
+                if (gap <= 1250 && s.id !in used && at + gap <= limit)
+                    candidates.add(Candidate(s, index, gap * 3 + abs(timing.targetMetres - at)))
             }
         }
         if (route.straightLine) {
             val from = leg.from.point
             val to = leg.to.point
             val estimated = route.planningMetres()
-            for (at in 2400..LIMIT.toInt() step 400) {
+            for (at in minOf(2400, (timing.limitMetres / 3).toInt())..limit.toInt() step 400) {
                 val fraction = at / estimated
                 sample(
                     GeoPoint(
@@ -70,7 +98,7 @@ internal class RentalStops(catalog: Catalog, private val bikes: Planner) {
         } else {
             for (i in 1 until shape.lastIndex) {
                 distance += shape[i - 1].distanceTo(shape[i])
-                if (distance > LIMIT) break
+                if (distance > limit) break
                 sample(shape[i], distance, i)
             }
         }
@@ -80,7 +108,7 @@ internal class RentalStops(catalog: Catalog, private val bikes: Planner) {
             val second: RidePath
             if (route.straightLine) {
                 first = bikes.between(leg.from.point, via.point)
-                if (first.planningMetres() > LIMIT) continue
+                if (first.planningMetres() > limit) continue
                 second = bikes.between(via.point, leg.to.point)
                 if (second.planningMetres() >= route.planningMetres() - 1000) continue
             } else {
@@ -89,7 +117,7 @@ internal class RentalStops(catalog: Catalog, private val bikes: Planner) {
                 val outgoing = bikes.connector(via.point, pivot) ?: continue
                 if (incoming.metres + outgoing.metres > 2500) continue
                 first = measured(shape.take(c.index + 1) + incoming.points)
-                if (first.metres > LIMIT) continue
+                if (first.metres > limit) continue
                 second = measured(outgoing.points + shape.drop(c.index))
                 if (second.metres >= route.metres - 1000) continue
             }

@@ -297,19 +297,35 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         rememberSaveable(stateSaver = PlaceSaver) {
             mutableStateOf(Place(GeoPoint(120.3880, 30.4428), "海宁高铁西站附近"))
         }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val settings = remember(context) { RentalSettings(context) }
+    var rentalTiming by remember(settings) { mutableStateOf(settings.read()) }
+    var editingTiming by rememberSaveable { mutableStateOf(false) }
     var requested by rememberSaveable { mutableStateOf(false) }
     var openAfterPlanning by remember { mutableStateOf(false) }
     var selectedFare by rememberSaveable(origin, destination) { mutableStateOf(0) }
     val plans =
-        remember(origin, destination) { androidx.compose.runtime.mutableStateMapOf<Int, Journey>() }
-    val plan = if (requested) plans[selectedFare] else null
+        remember(origin, destination, rentalTiming) {
+            androidx.compose.runtime.mutableStateMapOf<Int, Journey>()
+        }
     var ranked by
-        remember(origin, destination) { mutableStateOf(emptyMap<RoutePriority, Journey>()) }
+        remember(origin, destination, rentalTiming) {
+            mutableStateOf(emptyMap<RoutePriority, Journey>())
+        }
     var priority by rememberSaveable(origin, destination) { mutableStateOf<RoutePriority?>(null) }
+    val plan =
+        when {
+            !requested -> null
+            priority == RoutePriority.Cheapest -> ranked[RoutePriority.Cheapest] ?: plans[0]
+            priority != null -> ranked[priority]
+            else -> plans[selectedFare]
+        }
     var retry by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     val failedFares =
-        remember(origin, destination) { androidx.compose.runtime.mutableStateMapOf<Int, String>() }
-    var loadError by remember(origin, destination) { mutableStateOf<String?>(null) }
+        remember(origin, destination, rentalTiming) {
+            androidx.compose.runtime.mutableStateMapOf<Int, String>()
+        }
+    var loadError by remember(origin, destination, rentalTiming) { mutableStateOf<String?>(null) }
     val error = loadError ?: if (requested) failedFares[selectedFare] else null
     val working = requested && plan == null && error == null
     var prices by remember(origin, destination) { mutableStateOf(listOf(0)) }
@@ -327,7 +343,6 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     var showingPerformance by rememberSaveable { mutableStateOf(false) }
     var tapped by remember { mutableStateOf<GeoPoint?>(null) }
     var peek by remember { mutableStateOf<Place?>(null) }
-    val context = androidx.compose.ui.platform.LocalContext.current
     var launchError by remember { mutableStateOf<String?>(null) }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val scroll = rememberScrollState()
@@ -381,7 +396,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         if (loadError != null || amount in failedFares) retry++
     }
 
-    LaunchedEffect(origin, destination, retry) {
+    LaunchedEffect(origin, destination, rentalTiming, retry) {
         val start = origin
         val end = destination
         loadError = null
@@ -396,7 +411,9 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                 plans[0]
                     ?: kotlinx.coroutines
                         .runInterruptible(Dispatchers.Default) {
-                            measureHome(HomeWork.Cycling) { data.planner.plan(start, end) }
+                            measureHome(HomeWork.Cycling) {
+                                data.planner.plan(start, end, rentalTiming)
+                            }
                         }
                         .also { plans[0] = it }
             val planner = data.railway.FarePlanner(base, data.planner, data.catalog, fares)
@@ -415,13 +432,13 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                     failedFares[amount] = e.message ?: "这一档路线暂时无法计算，请重试"
                 }
             }
-            ranked = recommendations(plans.values)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             loadError = "离线路线读取失败，点规划按钮可重试"
-            ranked = recommendations(plans.values)
         }
+        ranked = recommendations(plans.values)
+        priority?.let { ranked[it] }?.let { selectedFare = it.fare }
     }
     LaunchedEffect(plan, openAfterPlanning, error) {
         if (!openAfterPlanning) return@LaunchedEffect
@@ -498,12 +515,24 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                     prices = prices,
                     selectedFare = selectedFare,
                     onFare = { selectFare(it) },
+                    rentalTiming = rentalTiming,
+                    editTiming = { editingTiming = true },
                     baseline = plans[0],
                     journey = plan,
                 )
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 plan?.let { result -> RouteCard(result, ::openRide) }
             }
+        }
+    }
+    if (editingTiming) {
+        RentalSettingsDialog(rentalTiming, dismiss = { editingTiming = false }) { timing ->
+            if (timing != rentalTiming) {
+                settings.save(timing)
+                openAfterPlanning = false
+                rentalTiming = timing
+            }
+            editingTiming = false
         }
     }
     sharedPending?.let { incoming ->
@@ -687,18 +716,25 @@ private fun TripPicker(
     prices: List<Int>,
     selectedFare: Int,
     onFare: (Int) -> Unit,
+    rentalTiming: RentalTiming,
+    editTiming: () -> Unit,
     baseline: Journey?,
     journey: Journey?,
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(shape = RoundedCornerShape(28.dp), color = colors.surface) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp)) {
-            Text(
-                "规划骑行",
-                Modifier.padding(start = 3.dp, bottom = 10.dp),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "规划骑行",
+                    Modifier.weight(1f).padding(start = 3.dp),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                TextButton(onClick = editTiming) {
+                    Text("换车上限 ${rentalTiming.rideLimitMinutes} 分钟")
+                }
+            }
             Row(
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -967,7 +1003,10 @@ private fun RouteCard(plan: Journey, openRide: (JourneyLeg) -> Unit) {
                                     "预计骑行 ${kotlin.math.ceil(leg.path.metres / BIKE_METRES_PER_MINUTE).toInt()} 分钟"
                                 )
                             if (leg.renewAfter) Text("在此先完成还车，再借车开始下一段。")
-                            if (leg.path.needsRenewal()) Text("本段可能骑满一小时，沿线未找到合适的换借点。")
+                            if (leg.path.needsRenewal(plan.rentalTiming))
+                                Text(
+                                    "本段预计超过设定的 ${plan.rentalTiming.rideLimitMinutes} 分钟，沿线未找到能在上限内到达的换车点。"
+                                )
                             OutlinedButton(onClick = { openRide(leg) }) { Text("打开高德骑行") }
                         }
                     }

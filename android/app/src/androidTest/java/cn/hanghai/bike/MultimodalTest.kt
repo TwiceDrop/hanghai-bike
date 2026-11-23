@@ -63,10 +63,39 @@ class MultimodalTest {
         assertFalse(rentals.last().renewAfter)
         for (leg in rentals) {
             assertFalse(leg.path.straightLine)
-            assertFalse(leg.path.needsRenewal())
+            assertFalse(leg.path.needsRenewal(route.rentalTiming))
             assertEquals(leg.to.name, amapRideIntent(leg).data!!.getQueryParameter("dname"))
         }
         for ((a, b) in rentals.zipWithNext()) assertEquals(a.to, b.from)
+    }
+
+    @Test
+    fun rentalLimitChangesBikeAndRailAccessLegsAndKeepsLaterStops() {
+        val network = RailNetwork(context.assets)
+        val from = network.stations.first { it.name == "临平南高铁站" }
+        val to = network.stations.first { it.name == "浙大国际校区" }
+        val fares = network.tripFares(from, to)
+        fun plans(limit: Int): Pair<Journey, Journey> {
+            val base = planner.plan(from, to, RentalTiming(limit))
+            return base to network.FarePlanner(base, planner, catalog, fares).plan(6)
+        }
+        val (standardBike, standardRail) = plans(55)
+        val (shortBike, shortRail) = plans(30)
+        fun renewals(journey: Journey) = journey.legs.count { it.renewAfter }
+        assertTrue(renewals(shortBike) > renewals(standardBike))
+        assertTrue(renewals(shortRail) > renewals(standardRail))
+        for (trip in listOf(shortBike, shortRail)) {
+            assertEquals(30, trip.rentalTiming.rideLimitMinutes)
+            assertTrue(
+                trip.legs
+                    .filter { it.mode == TravelMode.Ride }
+                    .none { it.path.needsRenewal(trip.rentalTiming) }
+            )
+        }
+        val tight = planner.plan(from, to, RentalTiming(15))
+        val bikeLegs = tight.legs.filter { it.mode == TravelMode.Ride }
+        val over = bikeLegs.indexOfFirst { it.path.needsRenewal(tight.rentalTiming) }
+        assertTrue(over >= 0 && bikeLegs.drop(over + 1).any { it.renewAfter })
     }
 
     @Test

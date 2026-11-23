@@ -29,6 +29,7 @@ data class Journey(
     val returnStation: Station,
     val legs: List<JourneyLeg>,
     val fare: Int = 0,
+    val rentalTiming: RentalTiming = RentalTiming(),
 ) {
     val hasEstimates = legs.any { it.path.straightLine }
     val metres = legs.sumOf { it.path.metres }
@@ -128,20 +129,21 @@ class JourneyPlanner(
             )
     }
 
-    internal fun railAccess(from: Place, to: Place): List<JourneyLeg> {
+    internal fun railAccess(from: Place, to: Place, timing: RentalTiming): List<JourneyLeg> {
         if (from.point.distanceTo(to.point) < 1) return emptyList()
         if (from.point.distanceTo(to.point) <= 1000) {
             walks.path(from.point, to.point, 1500.0)?.let {
                 return listOf(JourneyLeg(from, to, TravelMode.Walk, it))
             }
         }
-        return plan(from, to).legs
+        return plan(from, to, timing).legs
     }
 
-    fun plan(origin: Place, destination: Place): Journey {
+    @JvmOverloads
+    fun plan(origin: Place, destination: Place, timing: RentalTiming = RentalTiming()): Journey {
         val end = access(destination, false)
         if (origin.point.distanceTo(destination.point) < 1)
-            return Journey(origin, destination, end.station, emptyList())
+            return Journey(origin, destination, end.station, emptyList(), rentalTiming = timing)
         val start = access(origin, true)
         if (start.station.id == end.station.id) {
             val direct =
@@ -152,6 +154,7 @@ class JourneyPlanner(
                 destination,
                 end.station,
                 listOf(JourneyLeg(origin, destination, TravelMode.Walk, direct)),
+                rentalTiming = timing,
             )
         }
 
@@ -173,14 +176,17 @@ class JourneyPlanner(
                         if (ride.straightLine) ride
                         else RidePath(listOf(from.point) + ride.points + to.point, leg.metres)
                     addAll(
-                        renewals.split(JourneyLeg(from, to, TravelMode.Ride, path, leg.from.city))
+                        renewals.split(
+                            JourneyLeg(from, to, TravelMode.Ride, path, leg.from.city),
+                            timing,
+                        )
                     )
                 }
             }
             if (end.walk.metres > 0)
                 add(JourneyLeg(end.station.asPlace(), destination, TravelMode.Walk, end.walk))
         }
-        return Journey(origin, destination, end.station, legs)
+        return Journey(origin, destination, end.station, legs, rentalTiming = timing)
     }
 }
 

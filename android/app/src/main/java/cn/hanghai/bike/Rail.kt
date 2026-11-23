@@ -204,11 +204,15 @@ internal class RailNetwork(assets: AssetManager) {
                 options[price].orEmpty().map { opt ->
                     val first =
                         before.getOrPut(opt.from) {
-                            planner.railAccess(base.origin, stations[opt.from])
+                            planner.railAccess(base.origin, stations[opt.from], base.rentalTiming)
                         }
                     val last =
                         after.getOrPut(opt.to) {
-                            planner.railAccess(stations[opt.to], base.destination)
+                            planner.railAccess(
+                                stations[opt.to],
+                                base.destination,
+                                base.rentalTiming,
+                            )
                         }
                     val route = first + legs(opt.from, opt.to) + last
                     val lastBike = route.lastOrNull { it.mode == TravelMode.Ride }?.to?.stationId
@@ -218,6 +222,7 @@ internal class RailNetwork(assets: AssetManager) {
                         catalog.byId[lastBike] ?: base.returnStation,
                         route,
                         opt.fare,
+                        base.rentalTiming,
                     )
                 }
             return choices.minWithOrNull(compareBy({ it.hasEstimates }, { it.minutes }))
