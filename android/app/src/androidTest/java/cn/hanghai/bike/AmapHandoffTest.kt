@@ -37,6 +37,29 @@ class AmapHandoffTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
     @Test
+    fun pastedRoutePlansBothEndpoints() {
+        ui.waitUntil(120_000) { ui.onAllNodesWithText("粘贴高德分享").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("粘贴高德分享").performScrollTo().performClick()
+        val ctx = ui.activity
+        ui.runOnUiThread {
+            val clipboard = ctx.getSystemService(android.content.ClipboardManager::class.java)
+            clipboard.setPrimaryClip(
+                android.content.ClipData.newPlainText(
+                    "高德路线",
+                    "https://uri.amap.com/navigation?from=120.30,30.42,Park&to=120.388,30.44,Cafe",
+                )
+            )
+        }
+        ui.onNodeWithText("粘贴剪贴板").performScrollTo().performClick()
+        ui.onNodeWithText("起点  Park").assertExists()
+        ui.onNodeWithText("终点  Cafe").assertExists()
+        ui.onNodeWithText("确认并规划").performScrollTo().performClick()
+        ui.onNodeWithText("Park").assertExists()
+        ui.onNodeWithText("Cafe").assertExists()
+        ui.onNodeWithText("收起表格").assertExists()
+    }
+
+    @Test
     fun importedShopCanSwitchHorizontalFareTabs() {
         fun waitText(text: String) {
             ui.waitUntil(120_000) { ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
@@ -55,8 +78,8 @@ class AmapHandoffTest {
         ui.runOnUiThread { ctx.startActivity(send) }
         waitText("选作终点")
         ui.onNodeWithText("选作终点").performClick()
-        waitText("使用测试小吃铺")
-        ui.onNodeWithText("使用测试小吃铺").performClick()
+        waitText("只更新地点")
+        ui.onNodeWithText("只更新地点").performScrollTo().performClick()
         waitText("测试小吃铺")
         waitText("7 元")
         val zero = ui.onNodeWithText("0 元")

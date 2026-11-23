@@ -151,6 +151,7 @@ internal fun RouteMap(
     onStation: (Station) -> Unit,
     modifier: Modifier = Modifier,
     picking: String? = null,
+    location: GeoPoint? = null,
 ) {
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
     val routeBounds =
@@ -199,7 +200,22 @@ internal fun RouteMap(
                 (metresPerPixel * viewSize.width).coerceIn(80.0, 800_000.0),
             )
         }
+    var userMoved by remember { mutableStateOf(false) }
+    var showingNearby by remember { mutableStateOf(false) }
+    val nearby by
+        produceState<Pair<GeoPoint, Double>?>(null, location, stations) {
+            val here = location
+            value =
+                if (here == null || !regionalBounds.contains(here)) null
+                else
+                    withContext(Dispatchers.Default) {
+                        val nearest = stations.active.minOfOrNull { it.point.distanceTo(here) }
+                        if (nearest != null && nearest <= 15_000) here to nearest else null
+                    }
+        }
     LaunchedEffect(route, picking, viewSize, routeCamera) {
+        if (route != null || picking != null) userMoved = true
+        showingNearby = false
         camera =
             when {
                 picking != null ->
@@ -207,6 +223,14 @@ internal fun RouteMap(
                 route != null -> routeCamera
                 else -> Camera.fit(stations.bounds, viewSize)
             }
+    }
+    LaunchedEffect(nearby, viewSize, route, picking, routeCamera) {
+        val (here, distance) = nearby ?: return@LaunchedEffect
+        if (!userMoved && route == null && picking == null && viewSize.height > 0) {
+            val ratio = max(1.0, viewSize.width.toDouble() / viewSize.height)
+            camera = Camera(here, max(1500.0, distance * 3.5 * ratio))
+            showingNearby = true
+        }
     }
     val sizePx = Size(viewSize.width.toFloat(), viewSize.height.toFloat())
     var touching by remember { mutableStateOf(false) }
@@ -306,6 +330,7 @@ internal fun RouteMap(
                                 requireUnconsumed = false,
                                 pass = PointerEventPass.Initial,
                             )
+                            userMoved = true
                             touching = true
                             val trace = HomePerformance.timeline
                             val gesture = trace?.begin(HomeWork.Gesture)
@@ -324,6 +349,7 @@ internal fun RouteMap(
                 }
                 .pointerInput(Unit) {
                     detectTransformGestures { previousCentroid, pan, zoom, _ ->
+                        showingNearby = false
                         camera = camera.move(previousCentroid, pan, zoom, size)
                     }
                 }
@@ -513,6 +539,11 @@ internal fun RouteMap(
                         11f,
                     )
                 }
+                location?.let {
+                    val at = camera.offset(it, size)
+                    drawCircle(Color.White, 6.dp.toPx(), at)
+                    drawCircle(Color(0xff1679dc), 4.dp.toPx(), at)
+                }
                 val metres = scaleLengths.lastOrNull { it < camera.widthMetres / 3 } ?: 5
                 val scale = size.width * metres.toFloat() / camera.widthMetres.toFloat()
                 val x = 13.dp.toPx()
@@ -542,7 +573,8 @@ internal fun RouteMap(
         ) {
             Column(Modifier.padding(horizontal = 10.dp, vertical = 5.dp)) {
                 Text(
-                    picking?.let { "点地图选择$it" } ?: "还车点 · ${stations.active.size}",
+                    picking?.let { "点地图选择$it" }
+                        ?: if (showingNearby) "当前位置附近的还车点" else "还车点 · ${stations.active.size}",
                     style = MaterialTheme.typography.labelMedium,
                 )
                 if (picking == null)
@@ -567,15 +599,21 @@ internal fun RouteMap(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             MapButton("+", "放大地图") {
+                userMoved = true
+                showingNearby = false
                 HomePerformance.event("放大地图")
                 camera = camera.zoomBy(1.5f, viewSize)
             }
             MapButton("−", "缩小地图") {
+                userMoved = true
+                showingNearby = false
                 HomePerformance.event("缩小地图")
                 camera = camera.zoomBy(1 / 1.5f, viewSize)
             }
             Spacer(Modifier.height(1.dp))
             MapButton("全", "查看全部还车点") {
+                userMoved = true
+                showingNearby = false
                 HomePerformance.event("地图全览")
                 camera = Camera.fit(stations.bounds, viewSize)
             }

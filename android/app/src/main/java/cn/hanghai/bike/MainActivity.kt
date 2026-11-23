@@ -60,6 +60,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -274,7 +275,7 @@ internal enum class Endpoint(val label: String, val mark: String, val tint: Colo
     Destination("终点", "终", Color(0xFFC12D41)),
 }
 
-private val PlaceSaver =
+internal val PlaceSaver =
     androidx.compose.runtime.saveable.listSaver<Place, Any>(
         save = { listOf(it.point.lon, it.point.lat, it.name, it.stationId.orEmpty()) },
         restore = {
@@ -321,20 +322,29 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     val working = requested && plan == null && error == null
     var prices by remember(origin, destination) { mutableStateOf(listOf(0)) }
     var importText by rememberSaveable { mutableStateOf("") }
-    var sharedPending by rememberSaveable { mutableStateOf<String?>(null) }
+    var importingTrip by rememberSaveable { mutableStateOf(false) }
+    var tripText by rememberSaveable { mutableStateOf("") }
+    var choosing by rememberSaveable { mutableStateOf<Endpoint?>(null) }
+    var picking by rememberSaveable { mutableStateOf<Endpoint?>(null) }
     LaunchedEffect(shared) {
         if (shared != null) {
-            sharedPending = shared
+            tripText = shared
+            importingTrip = true
+            choosing = null
+            picking = null
+            openAfterPlanning = false
             consumed()
         }
     }
-    var choosing by rememberSaveable { mutableStateOf<Endpoint?>(null) }
-    var picking by rememberSaveable { mutableStateOf<Endpoint?>(null) }
     var showingSources by remember { mutableStateOf(false) }
     var showingPerformance by rememberSaveable { mutableStateOf(false) }
     var tapped by remember { mutableStateOf<GeoPoint?>(null) }
     var peek by remember { mutableStateOf<Place?>(null) }
     var launchError by remember { mutableStateOf<String?>(null) }
+    val location =
+        rememberHomeLocation(
+            !importingTrip && shared == null && choosing == null && picking == null && !requested
+        )
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val scroll = rememberScrollState()
 
@@ -466,6 +476,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                     },
                     Modifier.fillMaxWidth().height(mapHeight),
                     picking?.label,
+                    location,
                 )
                 if (picking != null) TextButton(onClick = { picking = null }) { Text("取消地图选点") }
                 TripPicker(
@@ -477,6 +488,20 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                         openAfterPlanning = false
                         importText = ""
                         choosing = it
+                    },
+                    onImport = { launch ->
+                        tripText = ""
+                        picking = null
+                        openAfterPlanning = false
+                        importingTrip = true
+                        if (launch && !openAmapPicker(context)) {
+                            android.widget.Toast.makeText(
+                                    context,
+                                    "未找到高德地图，可粘贴已有分享。",
+                                    android.widget.Toast.LENGTH_LONG,
+                                )
+                                .show()
+                        }
                     },
                     onSwap = {
                         val old = origin
@@ -533,22 +558,22 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             editingTiming = false
         }
     }
-    sharedPending?.let { incoming ->
-        fun pick(endpoint: Endpoint) {
-            importText = incoming
-            choosing = endpoint
-            sharedPending = null
+    if (importingTrip)
+        AmapImportSheet(
+            origin,
+            destination,
+            tripText,
+            { tripText = it },
+            { importingTrip = false },
+        ) { start, end, planNow ->
+            update(Endpoint.Origin, start)
+            update(Endpoint.Destination, end)
+            selectedFare = 0
+            requested = planNow
+            comparisonExpanded = planNow
+            importingTrip = false
+            tripText = ""
         }
-        AlertDialog(
-            onDismissRequest = { sharedPending = null },
-            title = { Text("使用分享的地点") },
-            text = { Text(incoming.take(160), maxLines = 3, overflow = TextOverflow.Ellipsis) },
-            confirmButton = {
-                TextButton(onClick = { pick(Endpoint.Destination) }) { Text("选作终点") }
-            },
-            dismissButton = { TextButton(onClick = { pick(Endpoint.Origin) }) { Text("选作起点") } },
-        )
-    }
     launchError?.let { message ->
         AlertDialog(
             onDismissRequest = { launchError = null },
@@ -655,6 +680,7 @@ private fun TripPicker(
     working: Boolean,
     onSelect: (Endpoint) -> Unit,
     onSwap: () -> Unit,
+    onImport: (Boolean) -> Unit,
     onPlan: () -> Unit,
     prices: List<Int>,
     selectedFare: Int,
@@ -678,6 +704,15 @@ private fun TripPicker(
                     Text("换车上限 ${rentalTiming.rideLimitMinutes} 分钟")
                 }
             }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { onImport(true) }, modifier = Modifier.weight(1f)) {
+                    Text("去高德选起终点")
+                }
+                OutlinedButton(onClick = { onImport(false) }, modifier = Modifier.weight(1f)) {
+                    Text("粘贴高德分享")
+                }
+            }
+            Spacer(Modifier.height(6.dp))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -978,7 +1013,7 @@ private fun PlacePicker(
 ) {
     var query by rememberSaveable(endpoint, initialText) { mutableStateOf(initialText) }
     var rawGcj by rememberSaveable { mutableStateOf(true) }
-    var parsed by remember { mutableStateOf<Place?>(null) }
+    var retryImport by remember { mutableIntStateOf(0) }
     var importMessage by remember { mutableStateOf<String?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
     var city by rememberSaveable(endpoint) { mutableStateOf("全部") }
@@ -986,24 +1021,13 @@ private fun PlacePicker(
     val saved = remember(query, city) { if (city == "全部") shops.matches(query) else emptyList() }
     val link = remember(query) { mapShareLink(query) }
     val direct = remember(query, rawGcj) { parseMapPlace(query, rawGcj) }
-    LaunchedEffect(query) {
-        parsed = null
-        importMessage = null
-        if (link != null && direct == null) {
-            importMessage = "正在读取高德分享地点…"
-            parsed =
-                kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
-                    try {
-                        resolveMapShare(query)
-                    } catch (_: java.io.IOException) {
-                        null
-                    } catch (_: IllegalArgumentException) {
-                        null
-                    }
-                }
-            importMessage = if (parsed == null) "分享中未读到坐标，可粘贴经纬度或在地图上选点。" else null
+    val lookup = lookupAmapShare(query, retryImport)
+    val parsed =
+        when (val result = lookup.share) {
+            is AmapShare.Pin -> result.place
+            is AmapShare.Route -> if (endpoint == Endpoint.Origin) result.start else result.end
+            null -> null
         }
-    }
     var results by remember { mutableStateOf(emptyList<MapPlace>()) }
     var busy by remember { mutableStateOf(true) }
     LaunchedEffect(store, query, city, current) {
@@ -1053,7 +1077,7 @@ private fun PlacePicker(
                     FilterChip(rawGcj, { rawGcj = true }, { Text("高德坐标") })
                     FilterChip(!rawGcj, { rawGcj = false }, { Text("GPS 坐标") })
                 }
-            val imported = direct ?: parsed
+            val imported = if (link == null) direct else parsed
             if (imported != null)
                 Button(
                     onClick = {
@@ -1063,7 +1087,13 @@ private fun PlacePicker(
                 ) {
                     Text("使用" + imported.name)
                 }
-            importMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            (if (link != null) lookup.message else importMessage)?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall)
+                if (link != null && it != "正在读取高德分享…")
+                    TextButton(onClick = { retryImport++ }) { Text("重新读取") }
+            }
+            if (lookup.share is AmapShare.Route && parsed == null)
+                Text("分享中没有可定位的${endpoint.label}，请单独复制这个地点。")
             if (query.isNotBlank() && link == null && direct == null)
                 TextButton(
                     onClick = {

@@ -3,8 +3,6 @@ package cn.hanghai.bike
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.Locale
 import kotlin.math.*
 
@@ -14,6 +12,7 @@ private val linkPattern = Regex("""https?://[^\s【】<>「」"。，]+""", Rege
 private val allowedHosts =
     setOf(
         "surl.amap.com",
+        "f.amap.com",
         "uri.amap.com",
         "www.amap.com",
         "amap.com",
@@ -22,7 +21,7 @@ private val allowedHosts =
         "wb.amap.com",
     )
 
-private fun trusted(uri: Uri) =
+internal fun trusted(uri: Uri) =
     uri.scheme == "https" &&
         uri.host?.lowercase() in allowedHosts &&
         uri.userInfo == null &&
@@ -85,7 +84,7 @@ private fun GeoPoint.wgsFromAmap(): GeoPoint {
     return guess
 }
 
-private fun pointPlace(x: String?, y: String?, gcj: Boolean, name: String?): Place? {
+internal fun pointPlace(x: String?, y: String?, gcj: Boolean, name: String?): Place? {
     val first = x?.toDoubleOrNull() ?: return null
     val second = y?.toDoubleOrNull() ?: return null
     val point = GeoPoint(first, second)
@@ -96,7 +95,7 @@ private fun pointPlace(x: String?, y: String?, gcj: Boolean, name: String?): Pla
     return Place(if (gcj) point.wgsFromAmap() else point, label)
 }
 
-private fun sharedName(text: String) = Regex("【([^】]{1,100})】").find(text)?.groupValues?.get(1)
+internal fun sharedName(text: String) = Regex("【([^】]{1,100})】").find(text)?.groupValues?.get(1)
 
 internal fun parseMapPlace(text: String, rawGcj: Boolean = true): Place? {
     val input = text.trim()
@@ -107,7 +106,7 @@ internal fun parseMapPlace(text: String, rawGcj: Boolean = true): Place? {
     return parsePin(uri, sharedName(input))
 }
 
-private fun parsePin(uri: Uri, name: String?): Place? {
+internal fun parsePin(uri: Uri, name: String?): Place? {
     if (!trusted(uri)) return null
     val params = uri.queryParameterNames.associateWith { uri.getQueryParameter(it).orEmpty() }
     val label = params["poiname"] ?: params["name"] ?: name
@@ -144,58 +143,6 @@ private fun parsePin(uri: Uri, name: String?): Place? {
         true,
         label,
     )
-}
-
-/** Follow only AMap's HTTPS share redirects. No account, key or device location is sent. */
-internal fun resolveMapShare(text: String): Place? {
-    parseMapPlace(text)?.let {
-        return it
-    }
-    var uri = mapShareLink(text) ?: return null
-    val label = sharedName(text)
-    repeat(6) {
-        if (!trusted(uri) || Thread.currentThread().isInterrupted) return null
-        parsePin(uri, label)?.let {
-            return it
-        }
-        val conn = URL(uri.toString()).openConnection() as HttpURLConnection
-        try {
-            conn.connectTimeout = 3500
-            conn.readTimeout = 4000
-            conn.setRequestProperty(
-                "User-Agent",
-                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36",
-            )
-            conn.instanceFollowRedirects = false
-            if (conn.responseCode in 300..399) {
-                val next = conn.getHeaderField("Location") ?: return null
-                uri = Uri.parse(URL(URL(uri.toString()), next).toString())
-            } else {
-                if (conn.responseCode != 200 || conn.contentLength > 512_000) return null
-                val body =
-                    conn.inputStream.bufferedReader().use { r ->
-                        val buf = CharArray(4096)
-                        buildString {
-                            while (length < 512_000) {
-                                val count = r.read(buf)
-                                if (count < 0) break
-                                append(buf, 0, count)
-                            }
-                        }
-                    }
-                val html = body.replace("&amp;", "&").replace("\\/", "/")
-                for (match in linkPattern.findAll(html).take(60)) {
-                    parsePin(Uri.parse(match.value), label)?.let {
-                        return it
-                    }
-                }
-                return null
-            }
-        } finally {
-            conn.disconnect()
-        }
-    }
-    return null
 }
 
 internal fun searchAmap(context: Context, text: String, point: GeoPoint): Boolean {

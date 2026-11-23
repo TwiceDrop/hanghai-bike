@@ -19,6 +19,66 @@ class MultimodalTest {
     }
 
     @Test
+    fun routeAndShortShareFormats() {
+        val gcj = "120.16863,30.24918"
+        val official = "https://uri.amap.com/navigation?from=$gcj,公园&to=120.39,30.44,车站"
+        val direct = localAmapShare(official) as AmapShare.Route
+        assertEquals("公园", direct.start!!.name)
+        assertEquals("车站", direct.end!!.name)
+        assertEquals(parseMapPlace(gcj)!!.point, direct.start!!.point)
+        val short = "https://surl.amap.com/test"
+        val shortRoute =
+            resolveAmapShare(short) { SharePage(redirect = official.replace("https:", "http:")) }
+        assertEquals(direct, shortRoute)
+        val wrapped = "https://m.amap.com/?url=" + android.net.Uri.encode(official)
+        assertEquals(direct, localAmapShare(wrapped))
+        val hash =
+            "https://m.amap.com/#/route?from%5Blnglat%5D=$gcj&from%5Bname%5D=公园&to%5Blnglat%5D=120.39,30.44&to%5Bname%5D=车站"
+        assertEquals(direct, localAmapShare(hash))
+        val partial =
+            localAmapShare("https://uri.amap.com/navigation?from=我的位置&to=120.39,30.44,车站")
+                as AmapShare.Route
+        assertNull(partial.start)
+        assertEquals(direct.end, partial.end)
+        val json =
+            """{"data":{"base":{"poiid":"B012345678","name":"甜品店","x":"120.16863","y":"30.24918"}}}"""
+        val calls = mutableListOf<String>()
+        fun fetch(uri: android.net.Uri): SharePage {
+            calls += uri.host.orEmpty()
+            return when (uri.path) {
+                "/test" ->
+                    SharePage(
+                        body =
+                            """<script>location.replace('https://www.amap.com/place/B012345678')</script>"""
+                    )
+                "/detail/get/detail" -> SharePage(body = json)
+                else -> SharePage()
+            }
+        }
+        val shop = resolveAmapShare(short, ::fetch) as AmapShare.Pin
+        assertEquals("甜品店", shop.place.name)
+        assertEquals(direct.start!!.point, shop.place.point)
+        val mixed =
+            resolveAmapShare(
+                "https://www.amap.com/dir?from%5Bid%5D=B012345678&to=120.39,30.44,车站",
+                ::fetch,
+            )
+                as AmapShare.Route
+        assertEquals(shop.place, mixed.start)
+        assertEquals(direct.end, mixed.end)
+        assertNull(detailPlace(json, "B099999999", null))
+        var visits = 0
+        assertNull(
+            resolveAmapShare(short) {
+                visits++
+                SharePage(redirect = "https://example.org/map")
+            }
+        )
+        assertEquals(1, visits)
+        assertNull(resolveAmapShare(short) { SharePage(redirect = short) })
+    }
+
+    @Test
     fun importedShopAndCoordinateDatums() {
         val gcj = "120.16863,30.24918"
         val high = parseMapPlace(gcj)!!
