@@ -177,17 +177,38 @@ internal fun RouteMap(
                         .asImageBitmap()
                 }
         }
-    LaunchedEffect(route, picking, viewSize) {
+    val density = LocalDensity.current
+    // Fit the route into the area between the station legend and the right-hand controls.
+    val routeCamera =
+        remember(routeBounds, viewSize, density) {
+            val right = with(density) { 52.dp.roundToPx() }.coerceAtMost(viewSize.width / 3)
+            val top = with(density) { 54.dp.roundToPx() }.coerceAtMost(viewSize.height / 3)
+            val bottom = with(density) { 22.dp.roundToPx() }.coerceAtMost(viewSize.height / 4)
+            val area =
+                IntSize(
+                    (viewSize.width - right).coerceAtLeast(1),
+                    (viewSize.height - top - bottom).coerceAtLeast(1),
+                )
+            val fit = Camera.fit(routeBounds, area)
+            val metresPerPixel = fit.widthMetres / area.width
+            Camera(
+                GeoPoint(
+                    fit.centre.lon + right * metresPerPixel / (2 * METRES_PER_LON),
+                    fit.centre.lat + (top - bottom) * metresPerPixel / (2 * METRES_PER_LAT),
+                ),
+                (metresPerPixel * viewSize.width).coerceIn(80.0, 800_000.0),
+            )
+        }
+    LaunchedEffect(route, picking, viewSize, routeCamera) {
         camera =
             when {
                 picking != null ->
                     Camera(if (picking == "起点") origin.point else destination.point, 3200.0)
-                route != null -> Camera.fit(routeBounds, viewSize)
+                route != null -> routeCamera
                 else -> Camera.fit(stations.bounds, viewSize)
             }
     }
     val sizePx = Size(viewSize.width.toFloat(), viewSize.height.toFloat())
-    val density = LocalDensity.current
     var touching by remember { mutableStateOf(false) }
     val metresPerDp = camera.widthMetres * density.density / viewSize.width.coerceAtLeast(1)
     val band = if (touching || viewSize.width == 0) null else StationOverview.band(metresPerDp)
@@ -558,8 +579,7 @@ internal fun RouteMap(
                 HomePerformance.event("地图全览")
                 camera = Camera.fit(stations.bounds, viewSize)
             }
-            if (route != null)
-                MapButton("线", "显示整条路线") { camera = Camera.fit(routeBounds, viewSize) }
+            if (route != null) MapButton("线", "显示整条路线") { camera = routeCamera }
         }
         Text(
             "© OpenStreetMap contributors",
