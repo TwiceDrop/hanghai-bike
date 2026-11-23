@@ -63,10 +63,16 @@ class OfflineJourneyTest {
         val transfer = route.legs.single { it.mode == TravelMode.Transfer }
         assertEquals(transfer.from, rides[0].to)
         assertEquals(transfer.to, rides[1].from)
+        assertEquals(rides.first(), route.primaryNavigationLeg)
+        val close =
+            planner.plan(start, start.copy(name = "附近", point = GeoPoint(120.29501, 30.42441)))
+        assertEquals(TravelMode.Walk, close.legs.single().mode)
+        assertEquals(close.legs.single(), close.primaryNavigationLeg)
+        assertNull(planner.plan(end, end).primaryNavigationLeg)
         for (ride in rides) {
             assertNotNull(ride.from.stationId)
             assertNotNull(ride.to.stationId)
-            val uri = amapRideIntent(ride).data!!
+            val uri = amapRouteIntent(ride).data!!
             assertEquals(ride.from.name, uri.getQueryParameter("sname"))
             assertEquals(ride.to.name, uri.getQueryParameter("dname"))
         }
@@ -151,31 +157,34 @@ class OfflineJourneyTest {
     }
 
     @Test
-    fun amapBikeUriUsesCorrectDatumAndEncodesNames() {
+    fun amapRoutesUseCorrectModesDatumAndEncodedEndpoints() {
         val from = Place(GeoPoint(120.2950, 30.4244), "借车 A&B", "hz:1")
         val to = Place(GeoPoint(120.3880, 30.4428), "还车#2 + 西", "hz:2")
         val ride =
             JourneyLeg(from, to, TravelMode.Ride, RidePath(listOf(from.point, to.point), 1000.0))
-        val intent = amapRideIntent(ride)
-        val uri = intent.data!!
-        assertEquals(android.content.Intent.ACTION_VIEW, intent.action)
-        assertEquals("com.autonavi.minimap", intent.`package`)
-        assertEquals("amapuri", uri.scheme)
-        assertEquals("route", uri.host)
-        assertEquals("/plan/", uri.path)
-        assertEquals("3", uri.getQueryParameter("t"))
-        assertEquals("bike", uri.getQueryParameter("rideType"))
-        assertEquals("1", uri.getQueryParameter("dev"))
-        assertEquals(from.name, uri.getQueryParameter("sname"))
-        assertEquals(to.name, uri.getQueryParameter("dname"))
-        assertEquals(from.point.lon, uri.getQueryParameter("slon")!!.toDouble(), 1e-6)
-        assertEquals(from.point.lat, uri.getQueryParameter("slat")!!.toDouble(), 1e-6)
-        assertEquals(to.point.lon, uri.getQueryParameter("dlon")!!.toDouble(), 1e-6)
-        assertEquals(to.point.lat, uri.getQueryParameter("dlat")!!.toDouble(), 1e-6)
-        for (mode in listOf(TravelMode.Walk, TravelMode.Transfer)) {
-            assertThrows(IllegalArgumentException::class.java) {
-                amapRideIntent(ride.copy(mode = mode))
-            }
+        for (mode in listOf(TravelMode.Walk, TravelMode.Transfer, TravelMode.Ride)) {
+            val intent = amapRouteIntent(ride.copy(mode = mode))
+            val uri = intent.data!!
+            assertEquals(android.content.Intent.ACTION_VIEW, intent.action)
+            assertEquals("com.autonavi.minimap", intent.`package`)
+            assertEquals("amapuri", uri.scheme)
+            assertEquals("route", uri.host)
+            assertEquals("/plan/", uri.path)
+            assertEquals(if (mode == TravelMode.Ride) "3" else "2", uri.getQueryParameter("t"))
+            assertEquals(
+                if (mode == TravelMode.Ride) "bike" else null,
+                uri.getQueryParameter("rideType"),
+            )
+            assertEquals("1", uri.getQueryParameter("dev"))
+            assertEquals(from.name, uri.getQueryParameter("sname"))
+            assertEquals(to.name, uri.getQueryParameter("dname"))
+            assertEquals(from.point.lon, uri.getQueryParameter("slon")!!.toDouble(), 1e-6)
+            assertEquals(from.point.lat, uri.getQueryParameter("slat")!!.toDouble(), 1e-6)
+            assertEquals(to.point.lon, uri.getQueryParameter("dlon")!!.toDouble(), 1e-6)
+            assertEquals(to.point.lat, uri.getQueryParameter("dlat")!!.toDouble(), 1e-6)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            amapRouteIntent(ride.copy(mode = TravelMode.Rail))
         }
         val unavailable =
             object : android.content.ContextWrapper(context) {
@@ -183,6 +192,7 @@ class OfflineJourneyTest {
                     throw android.content.ActivityNotFoundException()
                 }
             }
-        assertNotNull(openAmapRide(unavailable, ride))
+        assertNotNull(openAmapRoute(unavailable, ride))
+        assertNotNull(openAmapRoute(unavailable, ride.copy(mode = TravelMode.Walk)))
     }
 }

@@ -64,7 +64,7 @@ class MultimodalTest {
         for (leg in rentals) {
             assertFalse(leg.path.straightLine)
             assertFalse(leg.path.needsRenewal(route.rentalTiming))
-            assertEquals(leg.to.name, amapRideIntent(leg).data!!.getQueryParameter("dname"))
+            assertEquals(leg.to.name, amapRouteIntent(leg).data!!.getQueryParameter("dname"))
         }
         for ((a, b) in rentals.zipWithNext()) assertEquals(a.to, b.from)
     }

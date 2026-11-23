@@ -131,7 +131,7 @@ class AmapHandoffTest {
     }
 
     @Test
-    fun planningButtonOpensFirstRideDirectly() {
+    fun homeOpensFirstRideAndEachWalkingLeg() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val outgoing = LinkedBlockingQueue<Intent>()
         val monitor =
@@ -157,6 +157,28 @@ class AmapHandoffTest {
             assertEquals("保健路南", uri!!.getQueryParameter("sname"))
             assertEquals("南大街南", uri.getQueryParameter("dname"))
             assertEquals("3", uri.getQueryParameter("t"))
+            val walkButtons = ui.onAllNodesWithText("打开高德步行")
+            assertEquals(3, walkButtons.fetchSemanticsNodes().size)
+            for (index in 0..2) {
+                walkButtons[index].performScrollTo().performClick()
+                ui.waitUntil(30_000) { outgoing.isNotEmpty() }
+                val intent = outgoing.remove()
+                val walk = intent.data!!
+                assertEquals("com.autonavi.minimap", intent.`package`)
+                assertEquals("2", walk.getQueryParameter("t"))
+                assertNull(walk.getQueryParameter("rideType"))
+                when (index) {
+                    0 -> {
+                        assertEquals("保健路附近", walk.getQueryParameter("sname"))
+                        assertEquals("保健路南", walk.getQueryParameter("dname"))
+                    }
+                    1 -> {
+                        assertEquals("南大街南", walk.getQueryParameter("sname"))
+                        assertEquals("南大街南（海宁侧）", walk.getQueryParameter("dname"))
+                    }
+                    2 -> assertEquals("海宁高铁西站附近", walk.getQueryParameter("dname"))
+                }
+            }
         } finally {
             instrumentation.removeMonitor(monitor)
         }

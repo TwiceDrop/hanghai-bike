@@ -356,10 +356,10 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         }
     }
 
-    fun openRide(leg: JourneyLeg) {
+    fun openNavigation(leg: JourneyLeg) {
         picking = null
         HomePerformance.event("打开高德")
-        launchError = openAmapRide(context, leg)
+        launchError = openAmapRoute(context, leg)
     }
 
     fun update(endpoint: Endpoint, place: Place) {
@@ -449,7 +449,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         val result = plan ?: return@LaunchedEffect
         openAfterPlanning = false
         if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
-            result.legs.firstOrNull { it.mode == TravelMode.Ride }?.let(::openRide)
+            result.primaryNavigationLeg?.let(::openNavigation)
     }
     BoxWithConstraints(
         Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
@@ -509,7 +509,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                             selectFare(selectedFare)
                             openAfterPlanning = selectedFare == 0
                         } else {
-                            current.legs.firstOrNull { it.mode == TravelMode.Ride }?.let(::openRide)
+                            current.primaryNavigationLeg?.let(::openNavigation)
                         }
                     },
                     prices = prices,
@@ -521,7 +521,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                     journey = plan,
                 )
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                plan?.let { result -> RouteCard(result, ::openRide) }
+                plan?.let { result -> RouteCard(result, ::openNavigation) }
             }
         }
     }
@@ -790,10 +790,10 @@ private fun TripPicker(
                     modifier = Modifier.padding(bottom = 7.dp),
                 )
             }
-            val hasRide = journey?.legs?.any { it.mode == TravelMode.Ride }
+            val navigationMode = journey?.primaryNavigationLeg?.mode?.amapMode
             Button(
                 onClick = onPlan,
-                enabled = !working && hasRide != false,
+                enabled = !working && (journey == null || navigationMode != null),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
                 shape = RoundedCornerShape(17.dp),
             ) {
@@ -804,9 +804,9 @@ private fun TripPicker(
                 Text(
                     when {
                         working -> "正在规划路线"
-                        hasRide == false -> "查看下方路线"
-                        selectedFare > 0 && hasRide == null -> "规划轨道接驳"
-                        hasRide == true -> "打开首段高德骑行"
+                        navigationMode != null -> "打开首段高德${navigationMode.label}"
+                        journey != null -> "查看下方路线"
+                        selectedFare > 0 -> "规划轨道接驳"
                         else -> "规划并打开高德"
                     },
                     fontWeight = FontWeight.SemiBold,
@@ -931,7 +931,7 @@ private fun EndpointRow(endpoint: Endpoint, station: Place, first: Boolean, clic
 }
 
 @Composable
-private fun RouteCard(plan: Journey, openRide: (JourneyLeg) -> Unit) {
+private fun RouteCard(plan: Journey, openNavigation: (JourneyLeg) -> Unit) {
     val dark = isSystemInDarkTheme()
     val overviewBackground = if (dark) Color(0xFF29495E) else Color(0xFFD2E7F5)
     val overviewText = if (dark) Color(0xFFF1F7FB) else Color(0xFF19364A)
@@ -1007,7 +1007,11 @@ private fun RouteCard(plan: Journey, openRide: (JourneyLeg) -> Unit) {
                                 Text(
                                     "本段预计超过设定的 ${plan.rentalTiming.rideLimitMinutes} 分钟，沿线未找到能在上限内到达的换车点。"
                                 )
-                            OutlinedButton(onClick = { openRide(leg) }) { Text("打开高德骑行") }
+                        }
+                        leg.mode.amapMode?.let { mode ->
+                            OutlinedButton(onClick = { openNavigation(leg) }) {
+                                Text("打开高德${mode.label}")
+                            }
                         }
                     }
                 }
