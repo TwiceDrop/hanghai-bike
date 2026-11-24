@@ -425,7 +425,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            loadError = "离线路线读取失败，点规划按钮可重试"
+            loadError = if (e is NoOutdoorRoute) e.message else "离线路线读取失败，点规划按钮可重试"
         }
     }
     BoxWithConstraints(

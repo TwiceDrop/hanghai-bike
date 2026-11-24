@@ -25,7 +25,7 @@ internal fun RidePath.needsRenewal(timing: RentalTiming) = planningMetres() > ti
 
 /** Split on the actual route. Both directions of the side trip must be rideable. */
 internal class RentalStops(catalog: Catalog, private val bikes: Planner) {
-    private val byCity = catalog.stations.filterNot(Station::inactive).groupBy(Station::city)
+    private val byCity = catalog.stations.filter(bikes::outdoor).groupBy(Station::city)
 
     private data class Candidate(val station: Station, val index: Int, val cost: Double)
 
@@ -107,9 +107,9 @@ internal class RentalStops(catalog: Catalog, private val bikes: Planner) {
             val first: RidePath
             val second: RidePath
             if (route.straightLine) {
-                first = bikes.between(leg.from.point, via.point)
+                first = bikes.between(leg.from.point, via.point) ?: continue
                 if (first.planningMetres() > limit) continue
-                second = bikes.between(via.point, leg.to.point)
+                second = bikes.between(via.point, leg.to.point) ?: continue
                 if (second.planningMetres() >= route.planningMetres() - 1000) continue
             } else {
                 val pivot = shape[c.index]

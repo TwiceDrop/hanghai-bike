@@ -11,6 +11,8 @@ import re
 import struct
 
 import osmium
+import shapely
+from shapely.geometry import LineString, box
 
 
 # Longitude/latitude bounds in WGS84. The extract includes western Hangzhou
@@ -122,18 +124,61 @@ def load_stations(directory):
             "example": [origin["id"], destination["id"]]}
 
 
+EDUCATION = {"school", "university", "college", "kindergarten"}
+
+
+class Campuses:
+    def __init__(self, pbf):
+        factory = osmium.geom.WKBFactory()
+        areas = []
+        extent = box(*BOUNDS)
+        for area in (osmium.FileProcessor(pbf).with_areas()
+                     .with_filter(osmium.filter.EntityFilter(osmium.osm.AREA))):
+            tags = area.tags
+            if not (tags.get("amenity") in EDUCATION or tags.get("building") in EDUCATION
+                    or tags.get("landuse") == "education"):
+                continue
+            geom = shapely.from_wkb(bytes.fromhex(factory.create_multipolygon(area)))
+            if not extent.intersects(geom):
+                continue
+            # Snap boundaries to the same microdegrees used by the road graph and the app.
+            geom = shapely.set_precision(shapely.make_valid(geom), 0.000001)
+            areas.extend(g for g in shapely.get_parts(geom) if g.geom_type == "Polygon")
+        if not areas:
+            raise ValueError("No mapped school grounds in the source extract")
+        self.polygons = list(shapely.get_parts(shapely.union_all(areas)))
+        self.index = shapely.STRtree(self.polygons)
+
+    def candidates(self, coordinates):
+        line = LineString(coordinates)
+        return [self.polygons[i] for i in self.index.query(line, predicate="intersects")]
+
+    def write(self, path):
+        with path.open("wb") as out:
+            out.write(struct.pack(">4sI", b"HCA1", len(self.polygons)))
+            for polygon in self.polygons:
+                rings = [polygon.exterior, *polygon.interiors]
+                out.write(struct.pack(">I", len(rings)))
+                for ring in rings:
+                    coords = list(ring.coords)[:-1]
+                    out.write(struct.pack(">I", len(coords)))
+                    for x, y in coords:
+                        out.write(struct.pack(">ii", round(x * 1e6), round(y * 1e6)))
+
+
 class Roads(osmium.SimpleHandler):
-    def __init__(self):
+    def __init__(self, campuses):
         super().__init__()
+        self.campuses = campuses
         self.indices = {}
         self.nodes = []
         self.edges = []
 
     def index(self, node, coordinate):
-        index = self.indices.get(node.ref)
+        index = self.indices.get(node)
         if index is None:
             index = len(self.nodes)
-            self.indices[node.ref] = index
+            self.indices[node] = index
             self.nodes.append(coordinate)
         return index
 
@@ -157,6 +202,10 @@ class Roads(osmium.SimpleHandler):
                 oneway = "no"
         if not rideable:
             return
+        coordinates = [(round(n.lon, 6), round(n.lat, 6)) for n in way.nodes if n.location.valid()]
+        if len(coordinates) < 2:
+            return
+        campuses = self.campuses.candidates(coordinates)
         previous = None
         for node in way.nodes:
             location = node.location
@@ -164,13 +213,22 @@ class Roads(osmium.SimpleHandler):
                 previous = None
                 continue
             point = (round(location.lon * 1e6), round(location.lat * 1e6))
-            current = self.index(node, point)
-            if previous is not None and current != previous:
-                if oneway != "-1":
-                    self.edges.append((previous, current, weight))
-                if oneway not in ("yes", "1", "true"):
-                    self.edges.append((current, previous, weight))
-            previous = current
+            if previous is not None and node.ref != previous[0]:
+                ref, prev = previous
+                blocked = False
+                if campuses:
+                    segment = LineString([(prev[0] / 1e6, prev[1] / 1e6),
+                                          (point[0] / 1e6, point[1] / 1e6)])
+                    # A street along the perimeter is valid. An edge through the interior is not.
+                    blocked = any(segment.relate_pattern(area, "T********") for area in campuses)
+                if not blocked:
+                    a = self.index(ref, prev)
+                    b = self.index(node.ref, point)
+                    if oneway != "-1":
+                        self.edges.append((a, b, weight))
+                    if oneway not in ("yes", "1", "true"):
+                        self.edges.append((b, a, weight))
+            previous = node.ref, point
 
 
 def write_roads(file, roads):
@@ -225,7 +283,9 @@ def main():
     (opts.out / "stations.json").write_text(json.dumps(catalog, ensure_ascii=False, separators=(",", ":")),
                                             encoding="utf-8")
     write_station_index(opts.out / "stations.idx", catalog)
-    roads = Roads()
+    campuses = Campuses(str(opts.osm))
+    campuses.write(opts.out / "campuses.bin")
+    roads = Roads(campuses)
     roads.apply_file(str(opts.osm), locations=True, idx="flex_mem")
     if not roads.nodes or not roads.edges:
         raise ValueError("No routable data in the selected OSM extract")

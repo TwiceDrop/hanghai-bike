@@ -78,6 +78,51 @@ class OfflineJourneyTest {
     }
 
     @Test
+    fun changanRideUsesTheOutsideOfTheCollegeAndEndsAtTheServiceCentre() {
+        val catalog = Catalog.load(context.assets)
+        val roads = RoadNetwork.load(context)
+        val planner = JourneyPlanner(catalog, Planner(catalog, roads), WalkNetwork.load(context))
+        val start = catalog.byId.getValue("hn:500002538").asPlace()
+        val end = catalog.byId.getValue("hn:200024339").asPlace()
+        val inside = Place(GeoPoint(120.4345, 30.4292), "东方学院校内")
+        assertTrue(roads.campuses.contains(inside.point))
+        assertTrue(roads.campuses.blocks(start.point, end.point))
+        fun checkOutdoor(journey: Journey) {
+            for (leg in journey.legs.filter { it.mode == TravelMode.Ride }) {
+                assertFalse(leg.path.straightLine)
+                assertTrue(
+                    leg.path.points.zipWithNext().none { (a, b) -> roads.campuses.blocks(a, b) }
+                )
+                assertEquals(measured(leg.path.points).metres, leg.path.metres, 0.01)
+            }
+        }
+        val trip = planner.plan(start, end, RentalTiming(48))
+        checkOutdoor(trip)
+        val ride = trip.legs.single()
+        assertEquals(TravelMode.Ride, ride.mode)
+        assertEquals(start, ride.from)
+        assertEquals(end, ride.to)
+        assertEquals(start.point, ride.path.points.first())
+        assertEquals(end.point, ride.path.points.last())
+        val turn = GeoPoint(120.436314, 30.434670) // 汉帛路转仰山路
+        assertTrue(ride.path.points.any { it.distanceTo(turn) < 25 })
+        assertTrue(ride.path.points.all { it.lat >= end.point.lat - 0.0002 })
+        assertTrue("ride = ${trip.metres}", trip.metres in 1800.0..2000.0)
+        assertEquals(9, trip.minutes)
+        assertEquals(end.name, amapRouteIntent(ride).data!!.getQueryParameter("dname"))
+        val leaving = planner.plan(inside, end)
+        val arriving = planner.plan(end, inside)
+        for (journey in listOf(leaving, arriving)) {
+            assertTrue(journey.legs.any { it.mode == TravelMode.Ride })
+            checkOutdoor(journey)
+        }
+        assertEquals(TravelMode.Walk, leaving.legs.first().mode)
+        assertEquals(TravelMode.Walk, arriving.legs.last().mode)
+        assertEquals(inside, leaving.legs.first().from)
+        assertEquals(inside, arriving.legs.last().to)
+    }
+
+    @Test
     fun overviewCountsEveryActiveStationAndSkipsStreetQueries() {
         val catalog = Catalog.load(context.assets)
         val overview = StationOverview(catalog.stations)

@@ -99,11 +99,11 @@ class JourneyPlanner(
     private data class Access(val station: Station, val walk: RidePath)
 
     private val renewals = RentalStops(catalog, bikes)
-    private val active = catalog.stations.filterNot(Station::inactive)
+    private val active = catalog.stations.filter(bikes::outdoor)
 
     private fun access(place: Place, leaving: Boolean): Access {
         val exact = place.stationId?.let(catalog.byId::get)
-        if (exact != null && !exact.inactive)
+        if (exact != null && bikes.outdoor(exact))
             return Access(exact, RidePath(listOf(place.point), 0.0))
 
         val nearest = active.map { it to it.point.distanceTo(place.point) }.sortedBy { it.second }
@@ -153,23 +153,29 @@ class JourneyPlanner(
         if (origin.point.distanceTo(destination.point) < 1)
             return Journey(origin, destination, end.station, emptyList(), rentalTiming = timing)
         val start = access(origin, true)
-        if (start.station.id == end.station.id) {
-            val direct =
-                walks.path(origin.point, destination.point)
-                    ?: RidePath.unverified(origin.point, destination.point)
-            return Journey(
+        fun walkOnly(path: RidePath) =
+            Journey(
                 origin,
                 destination,
                 end.station,
-                listOf(JourneyLeg(origin, destination, TravelMode.Walk, direct)),
+                listOf(JourneyLeg(origin, destination, TravelMode.Walk, path)),
                 rentalTiming = timing,
             )
-        }
+        if (start.station.id == end.station.id)
+            return walkOnly(
+                walks.path(origin.point, destination.point)
+                    ?: RidePath.unverified(origin.point, destination.point)
+            )
+        val rides =
+            try {
+                bikes.plan(start.station, end.station, allowEstimates = true)
+            } catch (e: NoOutdoorRoute) {
+                return walkOnly(walks.path(origin.point, destination.point) ?: throw e)
+            }
 
         val legs = buildList {
             if (start.walk.metres > 0)
                 add(JourneyLeg(origin, start.station.asPlace(), TravelMode.Walk, start.walk))
-            val rides = bikes.plan(start.station, end.station, allowEstimates = true)
             for (leg in rides.legs) {
                 val from = leg.from.asPlace()
                 val to = leg.to.asPlace()

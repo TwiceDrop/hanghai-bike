@@ -102,7 +102,8 @@ constructor(val points: List<GeoPoint>, val metres: Double, val straightLine: Bo
     }
 }
 
-class RoadNetwork private constructor(private val graph: IndexedGraph) {
+class RoadNetwork
+private constructor(private val graph: IndexedGraph, internal val campuses: CampusAreas) {
     private data class QueueItem(val node: Int, val score: Double, val cost: Double)
 
     // Nodes are spatially sorted. Allocate search state only for the pages reached in this ride.
@@ -116,9 +117,20 @@ class RoadNetwork private constructor(private val graph: IndexedGraph) {
     private fun distance(a: Int, b: Int) = point(a).distanceTo(point(b))
 
     @JvmOverloads
-    fun ride(origin: GeoPoint, destination: GeoPoint, maxVisited: Int = Int.MAX_VALUE): RidePath? {
-        val starts = graph.nearest(origin, 260.0, 5)
-        val finishes = graph.nearest(destination, 260.0, 5).associate { it.node to it.gap }
+    fun ride(
+        origin: GeoPoint,
+        destination: GeoPoint,
+        maxVisited: Int = Int.MAX_VALUE,
+        arrivalRoad: GeoPoint? = null,
+    ): RidePath? {
+        fun candidates(p: GeoPoint) = graph.nearest(p, 260.0, 5) { !campuses.blocks(p, it) }
+        val starts = candidates(origin)
+        val finishes = candidates(destination).associate { it.node to it.gap }.toMutableMap()
+        if (arrivalRoad != null && !campuses.blocks(arrivalRoad, destination)) {
+            graph.nearest(arrivalRoad, 1.0, 1).firstOrNull()?.let {
+                finishes[it.node] = point(it.node).distanceTo(destination)
+            }
+        }
         if (starts.isEmpty() || finishes.isEmpty()) return null
 
         val pages = arrayOfNulls<SearchPage>((graph.nodeCount + 1023) ushr 10)
@@ -166,27 +178,60 @@ class RoadNetwork private constructor(private val graph: IndexedGraph) {
         if (end < 0) return null
         val points = ArrayList<GeoPoint>()
         var node = end
-        var length = 0.0
         while (node != -1) {
             points.add(point(node))
-            val parent = page(node).previous[node and 1023]
-            if (parent != -1) length += distance(node, parent)
-            node = parent
+            node = page(node).previous[node and 1023]
         }
         points.reverse()
-        return RidePath(points, length)
+        if (points.size >= 2) {
+            val start = roadsidePoint(origin, points.first(), points[1])
+            val finish = roadsidePoint(destination, points.last(), points[points.lastIndex - 1])
+            // Two stations on one directed edge must keep their order along that edge.
+            if (
+                points.size > 2 ||
+                    points.first().distanceTo(start) <= points.first().distanceTo(finish)
+            ) {
+                points[0] = start
+                points[points.lastIndex] = finish
+            }
+        }
+        return measured(points)
+    }
+
+    /** A station beside a long block can join the chosen road between its mapped vertices. */
+    private fun roadsidePoint(station: GeoPoint, end: GeoPoint, next: GeoPoint): GeoPoint {
+        val dx = (next.lon - end.lon) * METRES_PER_LON
+        val dy = (next.lat - end.lat) * METRES_PER_LAT
+        val square = dx * dx + dy * dy
+        if (square == 0.0) return end
+        val fraction =
+            ((station.lon - end.lon) * METRES_PER_LON * dx +
+                (station.lat - end.lat) * METRES_PER_LAT * dy) / square
+        if (fraction <= 0.0 || fraction >= 1.0) return end
+        val projection =
+            GeoPoint(
+                end.lon + fraction * (next.lon - end.lon),
+                end.lat + fraction * (next.lat - end.lat),
+            )
+        return if (station.distanceTo(projection) <= 15.0 && !campuses.blocks(station, projection))
+            projection
+        else end
     }
 
     companion object {
         fun load(context: android.content.Context) =
-            RoadNetwork(IndexedGraph(IndexedGraph.map(context, "network.bin"), 0x48424332))
+            RoadNetwork(
+                IndexedGraph(IndexedGraph.map(context, "network.bin"), 0x48424332),
+                CampusAreas(context.assets),
+            )
 
         fun load(assets: AssetManager) =
             RoadNetwork(
                 IndexedGraph(
                     java.nio.ByteBuffer.wrap(assets.open("network.bin").use { it.readBytes() }),
                     0x48424332,
-                )
+                ),
+                CampusAreas(assets),
             )
     }
 }
@@ -217,16 +262,35 @@ data class RoutePlan(val origin: Station, val destination: Station, val legs: Li
 }
 
 class Planner(private val catalog: Catalog, private val roads: RoadNetwork) {
+    // Validated southbound approach on 仰山路 for the station served from both directions.
+    // This is a station access point, never a through edge between the two carriageways.
+    private val serviceCentre = catalog.byId["hn:200024339"]?.point
+
+    private fun ride(from: GeoPoint, to: GeoPoint, budget: Int) =
+        roads.ride(
+            from,
+            to,
+            budget,
+            if (to == serviceCentre) GeoPoint(120.440853, 30.424178) else null,
+        )
+
+    internal fun outdoor(station: Station) =
+        !station.inactive && !roads.campuses.contains(station.point)
+
     internal fun connector(from: GeoPoint, to: GeoPoint): RidePath? {
-        if (from.distanceTo(to) < 1.0) return measured(listOf(from, to))
-        val ride = roads.ride(from, to, 8000) ?: return null
+        if (from.distanceTo(to) < 1.0 && !roads.campuses.blocks(from, to))
+            return measured(listOf(from, to))
+        val ride = ride(from, to, 8000) ?: return null
         return measured(listOf(from) + ride.points + to)
     }
 
-    internal fun between(from: GeoPoint, to: GeoPoint): RidePath {
-        val ride = roads.ride(from, to, 80_000) ?: return RidePath.unverified(from, to)
+    internal fun between(from: GeoPoint, to: GeoPoint): RidePath? {
+        val ride = ride(from, to, 80_000) ?: return estimate(from, to)
         return measured(listOf(from) + ride.points + to)
     }
+
+    private fun estimate(from: GeoPoint, to: GeoPoint) =
+        if (roads.campuses.blocks(from, to)) null else RidePath.unverified(from, to)
 
     @JvmOverloads
     fun plan(origin: Station, destination: Station, allowEstimates: Boolean = false): RoutePlan {
@@ -236,9 +300,11 @@ class Planner(private val catalog: Catalog, private val roads: RoadNetwork) {
             RouteLeg(
                 from,
                 to,
-                roads.ride(from.point, to.point, if (allowEstimates) 80_000 else Int.MAX_VALUE)
+                ride(from.point, to.point, if (allowEstimates) 80_000 else Int.MAX_VALUE)
                     ?: if (allowEstimates) {
-                        RidePath.unverified(from.point, to.point)
+                        estimate(from.point, to.point)
+                            ?: ride(from.point, to.point, Int.MAX_VALUE)
+                            ?: throw NoOutdoorRoute()
                     } else error("「${from.displayName}」到「${to.displayName}」暂无可连通的离线骑行道路"),
             )
         if (origin.city == destination.city)
@@ -255,3 +321,5 @@ class Planner(private val catalog: Catalog, private val roads: RoadNetwork) {
         return RoutePlan(origin, destination, legs)
     }
 }
+
+internal class NoOutdoorRoute : IllegalStateException("离线路网未找到连通的校外骑行路线")

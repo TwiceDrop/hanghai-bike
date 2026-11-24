@@ -201,19 +201,29 @@ internal class RailNetwork(assets: AssetManager) {
         fun plan(price: Int): Journey {
             if (price == 0) return base
             val choices =
-                options[price].orEmpty().map { opt ->
-                    val first =
-                        before.getOrPut(opt.from) {
-                            planner.railAccess(base.origin, stations[opt.from], base.rentalTiming)
-                        }
-                    val last =
-                        after.getOrPut(opt.to) {
-                            planner.railAccess(
-                                stations[opt.to],
-                                base.destination,
-                                base.rentalTiming,
-                            )
-                        }
+                options[price].orEmpty().mapNotNull { opt ->
+                    val first: List<JourneyLeg>
+                    val last: List<JourneyLeg>
+                    try {
+                        first =
+                            before.getOrPut(opt.from) {
+                                planner.railAccess(
+                                    base.origin,
+                                    stations[opt.from],
+                                    base.rentalTiming,
+                                )
+                            }
+                        last =
+                            after.getOrPut(opt.to) {
+                                planner.railAccess(
+                                    stations[opt.to],
+                                    base.destination,
+                                    base.rentalTiming,
+                                )
+                            }
+                    } catch (_: NoOutdoorRoute) {
+                        return@mapNotNull null
+                    }
                     val route = first + legs(opt.from, opt.to) + last
                     val lastBike = route.lastOrNull { it.mode == TravelMode.Ride }?.to?.stationId
                     Journey(

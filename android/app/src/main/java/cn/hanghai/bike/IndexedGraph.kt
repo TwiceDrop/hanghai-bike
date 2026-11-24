@@ -28,7 +28,12 @@ internal class IndexedGraph(private val data: ByteBuffer, magic: Int) {
 
     data class Candidate(val node: Int, val gap: Double)
 
-    fun nearest(p: GeoPoint, radius: Double, count: Int): List<Candidate> {
+    fun nearest(
+        p: GeoPoint,
+        radius: Double,
+        count: Int,
+        allowed: (GeoPoint) -> Boolean = { true },
+    ): List<Candidate> {
         val x = floor(p.lon * 200).toInt()
         val y = floor(p.lat * 200).toInt()
         val hits = ArrayList<Candidate>()
@@ -48,7 +53,12 @@ internal class IndexedGraph(private val data: ByteBuffer, magic: Int) {
                 if (gap <= radius) hits.add(Candidate(id, gap))
             }
         }
-        return hits.sortedBy(Candidate::gap).take(count)
+        return hits
+            .sortedBy(Candidate::gap)
+            .asSequence()
+            .filter { allowed(point(it.node)) }
+            .take(count)
+            .toList()
     }
 
     companion object {
