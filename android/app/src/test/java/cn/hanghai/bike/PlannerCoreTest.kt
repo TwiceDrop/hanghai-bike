@@ -599,4 +599,95 @@ class PlannerCoreTest {
             assertEquals((focus + pan).y.toDouble(), after.y.toDouble(), 0.02)
         }
     }
+
+    @Test
+    fun transitProgressWeightsPreserveFloorAndScaleByDuration() {
+        val a = Place(GeoPoint(120.20, 30.25), "起点")
+        val b = Place(GeoPoint(120.21, 30.26), "借车站", "hz:1")
+        val c = Place(GeoPoint(120.30, 30.30), "地铁口", "hz:2")
+        val d = Place(GeoPoint(120.50, 30.40), "长安", "rail:ca")
+        val e = Place(GeoPoint(120.51, 30.40), "终点")
+        val legs =
+            listOf(
+                JourneyLeg(a, b, TravelMode.Walk, RidePath(listOf(a.point, b.point), 75.0)),
+                JourneyLeg(b, c, TravelMode.Ride, RidePath(listOf(b.point, c.point), 7050.0), "杭州"),
+                JourneyLeg(
+                    c,
+                    d,
+                    TravelMode.Rail,
+                    RidePath(listOf(c.point, d.point), 18_000.0),
+                    train = TrainSection("杭海城际", stops = 6, seconds = 1200, direction = "浙大国际校区"),
+                ),
+                JourneyLeg(d, e, TravelMode.Walk, RidePath(listOf(d.point, e.point), 75.0)),
+            )
+
+        assertTrue(legProgressWeights(emptyList(), RidePace.Standard).isEmpty())
+        assertEquals(listOf(1f), legProgressWeights(legs.take(1), RidePace.Standard))
+
+        val weights = legProgressWeights(legs, RidePace.Standard)
+        assertEquals(4, weights.size)
+        assertEquals(1.0f, weights.sum(), 1e-4f)
+        assertTrue(weights.all { it >= 0.08f })
+        assertTrue(weights[1] > weights[2])
+        assertTrue(weights[2] > weights[0])
+        assertEquals(weights[0], weights[3], 1e-4f)
+    }
+
+    @Test
+    fun timelineStagesKeepDepartureUpcomingUntilFirstLegCompletes() {
+        assertEquals(LegStage.Current, legStage(0, focusIndex = 0, completedLegs = setOf(0)))
+        assertEquals(
+            listOf(LegStage.Current, LegStage.Upcoming, LegStage.Upcoming, LegStage.Upcoming),
+            (0..3).map { stopStage(it, focusIndex = 0, completedLegs = emptySet(), legCount = 3) },
+        )
+        assertEquals(
+            listOf(LegStage.Upcoming, LegStage.Upcoming, LegStage.Current, LegStage.Upcoming),
+            (0..3).map { stopStage(it, focusIndex = 2, completedLegs = emptySet(), legCount = 3) },
+        )
+        assertEquals(
+            listOf(LegStage.Completed, LegStage.Current, LegStage.Upcoming, LegStage.Upcoming),
+            (0..3).map { stopStage(it, focusIndex = 1, completedLegs = setOf(0), legCount = 3) },
+        )
+        assertEquals(
+            listOf(LegStage.Completed, LegStage.Current, LegStage.Upcoming),
+            (0..2).map { legStage(it, focusIndex = 1, completedLegs = setOf(0)) },
+        )
+        assertEquals(
+            listOf(LegStage.Completed, LegStage.Completed, LegStage.Completed, LegStage.Completed),
+            (0..3).map { stopStage(it, focusIndex = null, completedLegs = setOf(0, 1, 2), legCount = 3) },
+        )
+    }
+
+    @Test
+    fun legModeTagAndShortSpanSummarizeModesAndEstimates() {
+        val from = Place(GeoPoint(120.20, 30.25), "A")
+        val to = Place(GeoPoint(120.22, 30.26), "B")
+        val walk = JourneyLeg(from, to, TravelMode.Walk, RidePath(emptyList(), 75.0))
+        val transfer = JourneyLeg(from, to, TravelMode.Transfer, RidePath(emptyList(), 150.0))
+        val ride =
+            JourneyLeg(from, to, TravelMode.Ride, RidePath(emptyList(), 2350.0), city = "杭州")
+        val straightRide =
+            JourneyLeg(from, to, TravelMode.Ride, RidePath(emptyList(), 2350.0, straightLine = true))
+        val rail =
+            JourneyLeg(
+                from,
+                to,
+                TravelMode.Rail,
+                RidePath(emptyList(), 8000.0),
+                train = TrainSection("1号线", stops = 5, seconds = 600, direction = "萧山国际机场"),
+            )
+
+        assertEquals("步行", legModeTag(walk))
+        assertEquals("1分", legShortSpan(walk, RidePace.Standard))
+        assertEquals("换借", legModeTag(transfer))
+        assertEquals("2分", legShortSpan(transfer, RidePace.Standard))
+        assertEquals("杭州骑行", legModeTag(ride))
+        assertEquals("10分", legShortSpan(ride, RidePace.Standard))
+        assertEquals("骑行", legModeTag(straightRide))
+        // The planner applies a 1.35 detour allowance to an unverified 2,350 m ride.
+        assertEquals(13.5, straightRide.estimatedMinutes(RidePace.Standard), 1e-9)
+        assertEquals("粗估14分", legShortSpan(straightRide, RidePace.Standard))
+        assertEquals("1号线", legModeTag(rail))
+        assertEquals("5站", legShortSpan(rail, RidePace.Standard))
+    }
 }

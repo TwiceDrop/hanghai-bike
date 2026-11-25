@@ -1,11 +1,16 @@
 package cn.hanghai.bike
 
 import android.os.SystemClock
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -17,7 +22,10 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -55,29 +63,50 @@ internal fun RideTimerBar(
     }
     val remaining = timer.remainingLimitMs(now)
     val due = timer.reminderDue(now)
+    val accent = if (due) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color =
-            if (due) MaterialTheme.colorScheme.errorContainer
-            else MaterialTheme.colorScheme.primaryContainer,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .65f)),
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-            val duration = formatTimerDuration(remaining)
-            Text(
-                when {
-                    remaining < 0 -> "免费还车 · $duration"
-                    due -> "请准备还车 · 剩余 $duration"
-                    else -> "免费还车 · 剩余 $duration"
-                },
-                style = MaterialTheme.typography.titleMedium,
-            )
-            timer.targetStation?.let { Text("目标还车点 · $it") }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text(
+                        when {
+                            remaining < 0 -> "免费还车 · 已超时"
+                            due -> "请准备还车 · 剩余"
+                            else -> "免费还车 · 剩余"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = accent,
+                    )
+                    Text(
+                        formatTimerDuration(remaining).removePrefix("已超时 "),
+                        style = tabularStyle(MaterialTheme.typography.headlineMedium),
+                        fontWeight = FontWeight.Bold,
+                        color = accent,
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FilledTonalButton(
+                        onClick = onReset,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                    ) { Text("还车再借(重置)", style = MaterialTheme.typography.labelMedium) }
+                    TextButton(onClick = onStop, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("停止") }
+                }
+            }
+            timer.targetStation?.let {
+                Text("目标还车点 · $it", style = tabularStyle(MaterialTheme.typography.bodySmall),
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
             if (!notificationsEnabled)
                 Text("未授权通知，仅在应用内显示计时", style = MaterialTheme.typography.bodySmall)
-            FlowRow {
-                TextButton(onClick = onReset) { Text("还车再借(重置)") }
-                TextButton(onClick = onStop) { Text("停止") }
-            }
         }
     }
 }
