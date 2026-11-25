@@ -1,5 +1,6 @@
 package cn.hanghai.bike
 
+import java.nio.ByteBuffer
 import java.text.Normalizer
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
@@ -36,6 +37,19 @@ class PlannerCoreTest {
         assertFalse(timer.acceptsAlarm(timer.startedElapsedMs, due - 1))
         assertTrue(timer.acceptsAlarm(timer.startedElapsedMs, due))
         assertFalse(timer.copy(notified = true).acceptsAlarm(timer.startedElapsedMs, due + 1))
+    }
+
+    @Test
+    fun expiryRequiresTheCurrentRentalAndDoesNotDependOnWarningDelivery() {
+        val timer = RideTimerSnapshot(12_000L, 50_000L, 55)
+        val end = timer.startedElapsedMs + 55 * 60_000L
+        for (notified in listOf(false, true)) {
+            val current = timer.copy(notified = notified)
+            assertFalse(current.acceptsExpiry(current.startedElapsedMs, end - 1))
+            assertTrue(current.acceptsExpiry(current.startedElapsedMs, end))
+            assertTrue(current.acceptsExpiry(current.startedElapsedMs, end + 10_000))
+            assertFalse(current.acceptsExpiry(current.startedElapsedMs - 1, end))
+        }
     }
 
     @Test
@@ -91,9 +105,11 @@ class PlannerCoreTest {
                 ride.copy(mode = TravelMode.Transfer),
                 ride.copy(to = station.copy(name = "乙站")),
             )
-        assertEquals("乙站", RelayProgress(0).nextRentalTarget(legs, "甲站"))
-        assertEquals("乙站", RelayProgress(2).nextRentalTarget(legs, "甲站"))
-        assertEquals("甲站", RelayProgress().nextRentalTarget(emptyList(), "甲站"))
+        assertEquals(listOf("乙站"), RelayProgress(0).followingRentalTargets(legs, "甲站"))
+        assertEquals(listOf("乙站"), RelayProgress(2).followingRentalTargets(legs, "甲站"))
+        assertTrue(RelayProgress().followingRentalTargets(emptyList(), "甲站").isEmpty())
+        assertEquals(listOf("乙站", "甲站"), RelayProgress().followingRentalTargets(legs + ride, "甲站"))
+        assertTrue(RelayProgress(completedLegs = setOf(2)).followingRentalTargets(legs, "甲站").isEmpty())
     }
 
     @Test
@@ -720,5 +736,143 @@ class PlannerCoreTest {
         assertEquals(120.25, bounds.east, 1e-6)
         assertEquals(30.25, bounds.south, 1e-6)
         assertEquals(30.29, bounds.north, 1e-6)
+    }
+
+    @Test
+    fun hyperIslandPayloadBuildsValidCountdownAndEscapesText() {
+        assertEquals("已超时", shortIslandChipText(-1_000L))
+        assertEquals("已超时", shortIslandChipText(0L))
+        assertNull(shortIslandChipText(1L))
+        assertNull(shortIslandChipText(180_000L))
+
+        val countdown =
+            buildHyperIslandParamJson(
+                title = "免费还车 \"测试\"",
+                subtitle = "目标：杭州\\西湖\n2号桩",
+                statusLabel = "免费骑行中",
+                timerWhenWallMs = 2_000_000L,
+                nowWallMs = 1_000_000L,
+                enableFloat = true,
+            )
+        assertTrue(countdown.contains(""""param_v2""""))
+        assertTrue(countdown.contains(""""param_island""""))
+        assertTrue(countdown.contains(""""smallIslandArea":{"picInfo":{"type":1,"pic":"miui.focus.pic_bike"}}"""))
+        val bigIsland = countdown.substringAfter(""""bigIslandArea":""", "")
+        assertTrue(bigIsland.contains(""""sameWidthDigitInfo":{"timerInfo":{"timerType":-1"""))
+        assertTrue(bigIsland.contains(""""timerWhen":2000000,"timerTotal":0,"timerSystemCurrent":1000000"""))
+        assertTrue(countdown.contains(""""aodTitle":"待还车""""))
+        assertTrue(countdown.contains("""\"测试\""""))
+        assertTrue(countdown.contains("""杭州\\西湖\n2号桩"""))
+
+        val overtime =
+            buildHyperIslandParamJson(
+                title = "免费还车 · 已超时",
+                subtitle = "请就近还车",
+                statusLabel = "已超免费时长",
+                timerWhenWallMs = 900_000L,
+                nowWallMs = 1_000_000L,
+                enableFloat = true,
+            )
+        assertTrue(overtime.contains(""""timerType":1"""))
+        assertTrue(overtime.contains(""""aodTitle":"已超时""""))
+    }
+
+    @Test
+    fun hyperIslandBoundsImportedNamesWithoutSplittingUnicode() {
+        val subtitle = "站".repeat(119) + "🚲" + "西湖".repeat(2_000)
+        val payload = buildHyperIslandParamJson(
+            title = "免费还车",
+            subtitle = subtitle,
+            statusLabel = "骑行中",
+            timerWhenWallMs = 2_000_000L,
+            nowWallMs = 1_000_000L,
+            enableFloat = false,
+        )
+        assertTrue(payload.contains("\"" + "站".repeat(119) + "\""))
+        assertTrue(payload.none { it.isSurrogate() })
+        assertTrue(payload.toByteArray().size < 3_072)
+    }
+
+    @Test
+    fun streetTileGridCoversViewSeamlesslyAndRespectsZoomCutoff() {
+        val samplePoint = GeoPoint(120.20, 30.25)
+        val view =
+            GeoBounds(
+                samplePoint.lon - 0.008,
+                samplePoint.lat - 0.005,
+                samplePoint.lon + 0.008,
+                samplePoint.lat + 0.005,
+            )
+        assertTrue(visibleTileKeys(view, 25_000.0, detail = 2, dark = false).isEmpty())
+
+        val keys = visibleTileKeys(view, 1200.0, detail = 3, dark = false)
+        assertTrue(keys.isNotEmpty())
+        assertTrue(keys.size <= 24)
+        val first = keys.first()
+        val eastNeighbor = first.copy(tx = first.tx + 1)
+        val northNeighbor = first.copy(ty = first.ty + 1)
+        assertEquals(first.bounds().east, eastNeighbor.bounds().west, 1e-12)
+        assertEquals(first.bounds().north, northNeighbor.bounds().south, 1e-12)
+        val padded = first.queryBounds()
+        assertTrue(padded.west < first.bounds().west)
+        assertTrue(padded.east > first.bounds().east)
+        assertTrue(padded.south < first.bounds().south)
+        assertTrue(padded.north > first.bounds().north)
+    }
+
+    @Test
+    fun streetTilesCoverTheWholePickerAtTheSameZoomAsTheHomeMap() {
+        val width = 2_000.0
+        for (height in listOf(190, 350, 800)) {
+            for (lon in listOf(120.20, 120.201, 120.206)) {
+                val dx = width / (2 * METRES_PER_LON)
+                val dy = width * height / (360 * 2 * METRES_PER_LAT)
+                val view = GeoBounds(lon - dx, 30.25 - dy, lon + dx, 30.25 + dy)
+                val keys = visibleTileKeys(view, width, detail = 3, dark = false)
+                assertTrue(keys.size in 1..24)
+                assertEquals(keys.size, keys.toSet().size)
+                assertEquals(keys.map { it.tx }.distinct().size * keys.map { it.ty }.distinct().size, keys.size)
+                assertTrue(keys.first().bounds().contains(GeoPoint(view.west, view.south)))
+                assertTrue(keys.last().bounds().contains(GeoPoint(view.east, view.north)))
+            }
+        }
+    }
+
+    @Test
+    fun indexedGraphDistanceAndNearestAvoidOverflowAndRespectRadius() {
+        val magic = 0x48424332
+        val lon0 = 120_200_000
+        val lat0 = 30_250_000
+        val lon1 = 120_202_000 // ~192.4 m east
+        val lat1 = 30_251_000 // ~110.85 m north -> ~222 m diagonal
+        val tx = kotlin.math.floor((lon0 / 1e6) * 200).toInt()
+        val ty = kotlin.math.floor((lat0 / 1e6) * 200).toInt()
+        val tileKey = (tx shl 16) or ty
+        val buf = ByteBuffer.allocate(16 + 12 + 3 * 12)
+        buf.putInt(magic)
+        buf.putInt(1) // tileCount
+        buf.putInt(2) // nodeCount
+        buf.putInt(0) // edgeCount
+        buf.putInt(tileKey)
+        buf.putInt(0)
+        buf.putInt(2)
+        buf.putInt(lon0)
+        buf.putInt(lat0)
+        buf.putInt(0)
+        buf.putInt(lon1)
+        buf.putInt(lat1)
+        buf.putInt(0)
+        buf.putInt(0)
+        buf.putInt(0)
+        buf.putInt(0)
+        buf.rewind()
+
+        val graph = IndexedGraph(buf, magic)
+        val p0 = graph.point(0)
+        val p1 = graph.point(1)
+        assertEquals(p0.distanceTo(p1), graph.distance(0, 1), 1e-6)
+        assertEquals(p0.distanceTo(p1), graph.distance(0, p1), 1e-6)
+        assertEquals(listOf(0), graph.nearest(p0, radius = 100.0, count = 5).map { it.node })
+        assertEquals(listOf(0, 1), graph.nearest(p0, radius = 300.0, count = 5).map { it.node })
     }
 }

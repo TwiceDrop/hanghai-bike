@@ -35,7 +35,9 @@ import kotlinx.coroutines.delay
 @Composable
 internal fun RideTimerBar(
     timer: RideTimerSnapshot,
-    notificationsEnabled: Boolean,
+    islandMode: IslandCountdownMode,
+    remindersEnabled: Boolean,
+    onExactAlarmSettings: (() -> Unit)?,
     onRefresh: () -> Unit,
     onReset: () -> Unit,
     onStop: () -> Unit,
@@ -43,9 +45,10 @@ internal fun RideTimerBar(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val refresh by rememberUpdatedState(onRefresh)
     var now by remember(timer) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    LaunchedEffect(timer, lifecycle, notificationsEnabled) {
+    LaunchedEffect(timer, lifecycle, remindersEnabled) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            var checkedReminder = timer.notified || !notificationsEnabled
+            var checkedReminder = timer.notified || !remindersEnabled
+            var checkedExpiry = timer.remainingLimitMs(SystemClock.elapsedRealtime()) <= 0
             while (true) {
                 now = SystemClock.elapsedRealtime()
                 if (!timer.isValidForClock(now, System.currentTimeMillis())) {
@@ -55,6 +58,10 @@ internal fun RideTimerBar(
                 val elapsed = now - timer.startedElapsedMs
                 if (!checkedReminder && timer.reminderDue(now)) {
                     checkedReminder = true
+                    refresh()
+                }
+                if (!checkedExpiry && timer.remainingLimitMs(now) <= 0) {
+                    checkedExpiry = true
                     refresh()
                 }
                 delay(1000L - elapsed % 1000L)
@@ -78,7 +85,7 @@ internal fun RideTimerBar(
                 Column {
                     Text(
                         when {
-                            remaining < 0 -> "免费还车 · 已超时"
+                            remaining <= 0 -> "免费还车 · 已超时"
                             due -> "请准备还车 · 剩余"
                             else -> "免费还车 · 剩余"
                         },
@@ -105,8 +112,16 @@ internal fun RideTimerBar(
                 Text("目标还车点 · $it", style = tabularStyle(MaterialTheme.typography.bodySmall),
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            if (!notificationsEnabled)
-                Text("未授权通知，仅在应用内显示计时", style = MaterialTheme.typography.bodySmall)
+            Text(
+                islandMode.statusHint,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (onExactAlarmSettings != null && !due) {
+                TextButton(onClick = onExactAlarmSettings, contentPadding = PaddingValues(0.dp)) {
+                    Text("设置精确还车提醒", style = MaterialTheme.typography.labelSmall)
+                }
+            }
         }
     }
 }

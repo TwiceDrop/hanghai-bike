@@ -1,9 +1,14 @@
 package cn.hanghai.bike
 
 import android.Manifest.permission.POST_NOTIFICATIONS
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -77,8 +82,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
@@ -134,7 +137,9 @@ private val Dark =
 private class BikeData(private val context: android.content.Context) {
     val catalog = Catalog.load(context.assets)
     val stationOverview = StationOverview(catalog.stations)
-    val map = CityMap.open(context)
+    @Volatile
+    var mapLoaded: CityMap? = null
+        private set
     val railway by lazy { RailNetwork(context.assets) }
     val planner by lazy {
         JourneyPlanner(
@@ -143,6 +148,13 @@ private class BikeData(private val context: android.content.Context) {
             WalkNetwork.load(context),
         )
     }
+
+    @Synchronized
+    private fun openMapBlocking(): CityMap =
+        mapLoaded ?: CityMap.open(context).also { mapLoaded = it }
+
+    suspend fun awaitMap(): CityMap =
+        mapLoaded ?: withContext(Dispatchers.IO) { runInterruptible { openMapBlocking() } }
 
     companion object {
         @Volatile
@@ -307,17 +319,33 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     var selectedOrigin by rememberSaveable(stateSaver = PlaceSaver) { mutableStateOf<Place?>(null) }
     var destination by rememberSaveable(stateSaver = PlaceSaver) { mutableStateOf<Place?>(null) }
     val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
-    LaunchedEffect(data) {
+    var cityMap by remember(data) { mutableStateOf(data.mapLoaded) }
+    var mapFailed by remember(data) { mutableStateOf(false) }
+    var mapAttempt by remember(data) { mutableIntStateOf(0) }
+    fun retryMapLoad() {
+        mapFailed = false
+        mapAttempt++
+    }
+    LaunchedEffect(data, mapAttempt) {
         try {
-            coroutineScope {
-                listOf("network.bin", "streets.walkmap")
-                    .map { name ->
-                        async(Dispatchers.IO) { runInterruptible { cachedAsset(appContext, name) } }
+            cityMap = data.awaitMap()
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            android.util.Log.w("HangHaiBike", "Could not open offline city map", e)
+            mapFailed = true
+        }
+    }
+    LaunchedEffect(data) {
+        coroutineScope {
+            for (name in listOf("network.bin", "streets.walkmap")) {
+                launch(Dispatchers.IO) {
+                    try {
+                        runInterruptible { cachedAsset(appContext, name) }
+                    } catch (e: java.io.IOException) {
+                        android.util.Log.w("HangHaiBike", "Could not prepare $name in advance", e)
                     }
-                    .awaitAll()
+                }
             }
-        } catch (e: java.io.IOException) {
-            android.util.Log.w("HangHaiBike", "Could not prepare route data in advance", e)
         }
     }
     val location = rememberHomeLocation()
@@ -357,27 +385,54 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     var relay by remember(plan, selectedFare) { mutableStateOf(RelayProgress()) }
     val timerStore = remember(appContext) { RideTimerStore(appContext) }
     var timer by remember(timerStore) { mutableStateOf<RideTimerSnapshot?>(null) }
-    var notificationsEnabled by remember { mutableStateOf(false) }
+    var islandMode by remember { mutableStateOf(IslandCountdownMode.Disabled) }
+    var remindersEnabled by remember { mutableStateOf(false) }
+    var needsExactAlarmAccess by remember { mutableStateOf(false) }
+    fun refreshChannels() {
+        islandMode = timerStore.islandMode
+        remindersEnabled = timerStore.remindersEnabled()
+        needsExactAlarmAccess = remindersEnabled && timerStore.needsExactAlarmAccess()
+    }
+    fun openExactAlarmSettings() {
+        if (Build.VERSION.SDK_INT < 31) return
+        try {
+            context.startActivity(
+                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.fromParts("package", context.packageName, null))
+            )
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(context, "此设备未提供精确闹钟设置", Toast.LENGTH_SHORT).show()
+        }
+    }
     fun refreshTimer() {
         timer = timerStore.restore()
-        if (timer != null) notificationsEnabled = timerStore.notificationsEnabled()
+        if (timer != null) refreshChannels()
     }
     LifecycleResumeEffect(timerStore) {
         refreshTimer()
-        onPauseOrDispose {}
+        val stopObserving = timerStore.observeRentalChanges { timer = it }
+        onPauseOrDispose { stopObserving() }
     }
     val notificationPermission =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
             refreshTimer()
         }
     fun startTimer(target: String?) {
-        timer = timerStore.start(rentalTiming.rideLimitMinutes, target)
-        notificationsEnabled = timerStore.notificationsEnabled()
+        val following = relay.followingRentalTargets(plan?.legs.orEmpty(), target)
+        timer = timerStore.start(rentalTiming.rideLimitMinutes, target, following)
+        refreshChannels()
         if (
             Build.VERSION.SDK_INT >= 33 &&
                 context.checkSelfPermission(POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         )
             notificationPermission.launch(POST_NOTIFICATIONS)
+    }
+    LaunchedEffect(plan, relay) {
+        val running = timer
+        if (plan != null && running != null) {
+            timerStore.updateFollowingTargets(
+                relay.followingRentalTargets(plan.legs, running.targetStation)
+            )
+        }
     }
     var retry by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     val failedFares =
@@ -451,9 +506,17 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             if (endpoint == null) peek = place else update(endpoint, place)
         }
     }
-    LaunchedEffect(tapped) {
+    LaunchedEffect(tapped, cityMap, mapFailed) {
         val point = tapped ?: return@LaunchedEffect
-        val name = withContext(Dispatchers.IO) { data.map.nameAt(point) }
+        val map = cityMap
+        if (map == null && !mapFailed) return@LaunchedEffect
+        val name =
+            try {
+                withContext(Dispatchers.IO) { map?.nameAt(point) }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                null
+            }
         val place =
             Place(
                 point,
@@ -558,6 +621,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
 
         Column(Modifier.widthIn(max = 650.dp).fillMaxSize().padding(horizontal = 15.dp)) {
             HomeHeader { showingSources = true }
+            if (mapFailed) MapLoadRetry(::retryMapLoad)
             PerformanceControls(showingPerformance) { showingPerformance = it }
             AnimatedVisibility(
                 visible = timer != null,
@@ -567,12 +631,13 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                 timer?.let { running ->
                     RideTimerBar(
                         timer = running,
-                        notificationsEnabled = notificationsEnabled,
+                        islandMode = islandMode,
+                        remindersEnabled = remindersEnabled,
+                        onExactAlarmSettings = if (needsExactAlarmAccess) ::openExactAlarmSettings else null,
                         onRefresh = ::refreshTimer,
                         onReset = {
-                            val target =
-                                relay.nextRentalTarget(plan?.legs.orEmpty(), running.targetStation)
-                            timer = timerStore.reset(rentalTiming.rideLimitMinutes, target)
+                            timer = timerStore.reset(running, rentalTiming.rideLimitMinutes)
+                            refreshChannels()
                         },
                         onStop = {
                             timerStore.stop()
@@ -583,7 +648,8 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             }
             if (!compactScreen) {
                 TripMapSection(
-                    data = data,
+                    cityMap = cityMap,
+                    stations = data.stationOverview,
                     origin = origin,
                     destination = destination,
                     plan = plan,
@@ -604,7 +670,8 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             ) {
                 if (compactScreen) {
                     TripMapSection(
-                        data = data,
+                        cityMap = cityMap,
+                        stations = data.stationOverview,
                         origin = origin,
                         destination = destination,
                         plan = plan,
@@ -794,7 +861,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     }
     choosing?.let { which ->
         PlacePicker(
-            data.map,
+            cityMap,
             importText,
             which,
             (if (which == Endpoint.Origin) origin?.point else destination?.point)
@@ -807,6 +874,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                 picking = which
             },
             { update(which, it) },
+            if (mapFailed) ::retryMapLoad else null,
         )
     }
     if (showingSources)
@@ -854,7 +922,8 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
 
 @Composable
 private fun TripMapSection(
-    data: BikeData,
+    cityMap: CityMap?,
+    stations: StationOverview,
     origin: Place?,
     destination: Place?,
     plan: Journey?,
@@ -868,8 +937,8 @@ private fun TripMapSection(
     onCancelPicking: () -> Unit,
 ) {
     RouteMap(
-        data.map,
-        data.stationOverview,
+        cityMap,
+        stations,
         origin,
         destination,
         plan,

@@ -47,13 +47,14 @@ import kotlinx.coroutines.withContext
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PlacePicker(
-    store: CityMap,
+    store: CityMap?,
     initialText: String,
     endpoint: Endpoint,
     around: GeoPoint?,
     dismiss: () -> Unit,
     onMap: () -> Unit,
     select: (Place) -> Unit,
+    retryMap: (() -> Unit)? = null,
 ) {
     var query by rememberSaveable(endpoint, initialText) { mutableStateOf(initialText) }
     var rawGcj by rememberSaveable { mutableStateOf(true) }
@@ -87,6 +88,10 @@ internal fun PlacePicker(
     var busy by remember { mutableStateOf(true) }
     LaunchedEffect(store, query, tab, around) {
         if (showSaved) return@LaunchedEffect
+        if (store == null) {
+            busy = true
+            return@LaunchedEffect
+        }
         busy = true
         kotlinx.coroutines.delay(140)
         results =
@@ -197,7 +202,9 @@ internal fun PlacePicker(
                     Text("去高德搜「${query.take(18)}」")
                 }
             if (link != null || imported != null) Spacer(Modifier.height(2.dp))
-            else if (busy) Text("正在查找…", Modifier.padding(10.dp))
+            else if (retryMap != null) MapLoadRetry(retryMap)
+            else if (busy)
+                Text(if (store == null) "正在准备离线地名库…" else "正在查找…", Modifier.padding(10.dp))
             else if (query.isBlank() && results.isEmpty()) Spacer(Modifier.height(2.dp))
             else if (results.isEmpty()) Text("本地未收录，可去高德搜店名，再分享给杭海骑行。", Modifier.padding(10.dp))
             else
@@ -223,6 +230,14 @@ internal fun PlacePicker(
                 }
             Spacer(Modifier.height(10.dp))
         }
+    }
+}
+
+@Composable
+internal fun MapLoadRetry(onRetry: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("离线地图读取失败", style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = onRetry) { Text("重新加载") }
     }
 }
 
