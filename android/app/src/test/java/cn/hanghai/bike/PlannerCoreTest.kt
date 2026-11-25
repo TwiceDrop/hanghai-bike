@@ -1,7 +1,11 @@
 package cn.hanghai.bike
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicIntegerArray
 import kotlin.random.Random
 import org.junit.Assert.*
 import org.junit.Test
@@ -34,6 +38,162 @@ class PlannerCoreTest {
         }
         assertEquals(515.0, pages.cost(1030), 0.0)
         assertEquals(511, pages.previous(512))
+    }
+
+    @Test
+    fun searchResetDropsOldCostsParentsAndFrontier() {
+        val search = SearchWorkspace(1031)
+        val pages = search.pages
+        val queue = search.queue
+        for (node in 0..600) {
+            pages.set(node, node.toDouble(), node - 1)
+            queue.add(node, 0.0, node.toDouble())
+        }
+        repeat(4) { round ->
+            search.reset()
+            assertEquals(0, queue.size)
+            for (node in listOf(0, 511, 512, 600, 1030)) {
+                assertEquals(Double.POSITIVE_INFINITY, pages.cost(node), 0.0)
+                assertEquals(-1, pages.previous(node))
+            }
+            pages.set(512, 7.0, 511)
+            pages.set(512, round.toDouble(), 1030)
+            assertEquals(round.toDouble(), pages.cost(512), 0.0)
+            assertEquals(1030, pages.previous(512))
+            queue.add(512, 7.0, 10.0)
+            queue.add(1030, 3.0, 5.0)
+            assertEquals(1030, queue.node)
+            queue.remove()
+            assertEquals(512, queue.node)
+            assertEquals(7.0, queue.cost, 0.0)
+        }
+    }
+
+    @Test
+    fun generationRolloverClearsFirstGenerationStampsOnEveryPage() {
+        val pages = SearchPages(1025)
+        for (node in listOf(0, 512, 1024)) pages.set(node, 1.0, 17)
+        // Exercise the rollover without running two billion searches.
+        pages.javaClass.getDeclaredField("generation").apply {
+            isAccessible = true
+            setInt(pages, Int.MAX_VALUE)
+        }
+        pages.set(511, 2.0, 3)
+        pages.reset()
+        for (node in listOf(0, 511, 512, 1024)) {
+            assertEquals(Double.POSITIVE_INFINITY, pages.cost(node), 0.0)
+            assertEquals(-1, pages.previous(node))
+        }
+        pages.set(0, 4.0, 512)
+        assertEquals(4.0, pages.cost(0), 0.0)
+        assertEquals(512, pages.previous(0))
+    }
+
+    @Test
+    fun simultaneousSearchesCanReuseTheSameNodeIdsIndependently() {
+        val pool = Executors.newFixedThreadPool(4)
+        val barrier = CyclicBarrier(4)
+        try {
+            val searches =
+                (0 until 4).map { worker ->
+                    pool.submit {
+                        val search = SearchWorkspace(1025)
+                        repeat(12) { round ->
+                            search.reset()
+                            assertEquals(-1, search.pages.previous(512))
+                            search.pages.set(512, round.toDouble(), worker)
+                            search.queue.add(worker, round.toDouble(), 1.0)
+                            barrier.await(5, TimeUnit.SECONDS)
+                            assertEquals(worker, search.pages.previous(512))
+                            assertEquals(worker, search.queue.node)
+                        }
+                    }
+                }
+            searches.forEach { it.get(10, TimeUnit.SECONDS) }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun railChoicesPreferVerifiedRoutesThenExactTimeThenLessWalking() {
+        val start = Place(GeoPoint(120.3, 30.4), "起点")
+        val end = Place(GeoPoint(120.4, 30.4), "终点")
+        val dock = Station("test", "还车点", "杭州", end.point, null, false, "", "", false)
+        fun route(walk: Double, ride: Double, estimated: Boolean = false): Journey {
+            val legs =
+                listOf(
+                    JourneyLeg(
+                        start,
+                        end,
+                        TravelMode.Walk,
+                        RidePath(listOf(start.point, end.point), walk),
+                    ),
+                    JourneyLeg(
+                        end,
+                        end,
+                        TravelMode.Ride,
+                        RidePath(listOf(end.point), ride, estimated),
+                    ),
+                )
+            return Journey(start, end, dock, legs, fare = 2)
+        }
+        val shorterWalk = route(37.5, 235.0)
+        val longerWalk = route(112.5, 0.0)
+        val slower = route(0.0, 235.0 * 1.75)
+        val nextMinute = route(0.0, 235.0 * 2.25)
+        val estimated = route(0.0, 1.0, true)
+        assertEquals(shorterWalk.travelMinutes, longerWalk.travelMinutes, 0.0)
+        assertEquals(slower.minutes, shorterWalk.minutes)
+        val order = listOf(shorterWalk, longerWalk, slower, nextMinute, estimated)
+        assertEquals(order, order.reversed().sortedWith(railJourneyOrder))
+    }
+
+    @Test
+    fun sameStationSharesOneSearchWhileOtherStationsRunConcurrently() {
+        val calls = AtomicIntegerArray(2)
+        val bothComputing = CountDownLatch(2)
+        val release = CountDownLatch(1)
+        val cache = StationAccessCache { station ->
+            calls.incrementAndGet(station)
+            bothComputing.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+            ArrayList<JourneyLeg>()
+        }
+        val pool = Executors.newFixedThreadPool(4)
+        try {
+            val futures =
+                listOf(0, 0, 1, 1).map { station ->
+                    pool.submit<List<JourneyLeg>> { cache[station] }
+                }
+            assertTrue(bothComputing.await(5, TimeUnit.SECONDS))
+            release.countDown()
+            val results = futures.map { it.get(5, TimeUnit.SECONDS) }
+            assertSame(results[0], results[1])
+            assertSame(results[2], results[3])
+            assertNotSame(results[0], results[2])
+            assertEquals(1, calls[0])
+            assertEquals(1, calls[1])
+        } finally {
+            release.countDown()
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun unreachableStationsAreRememberedAndInterruptedSearchesCanRetry() {
+        val calls = AtomicInteger()
+        val cache = StationAccessCache { station ->
+            val attempt = calls.incrementAndGet()
+            if (station == 0) throw NoOutdoorRoute()
+            if (attempt == 2) throw InterruptedException()
+            emptyList()
+        }
+        repeat(2) { assertThrows(NoOutdoorRoute::class.java) { cache[0] } }
+        assertEquals(1, calls.get())
+        assertThrows(InterruptedException::class.java) { cache[1] }
+        assertTrue(cache[1].isEmpty())
+        assertEquals(3, calls.get())
     }
 
     @Test

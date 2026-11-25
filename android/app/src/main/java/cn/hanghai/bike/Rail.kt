@@ -2,11 +2,38 @@ package cn.hanghai.bike
 
 import android.content.res.AssetManager
 import java.util.PriorityQueue
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
 import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.json.JSONObject
 
 data class TrainSection(val line: String, val stops: Int, val seconds: Int, val direction: String)
+
+private const val STATION_PAIRS_PER_FARE = 3
+
+internal val railJourneyOrder =
+    compareBy<Journey>({ it.hasEstimates }, { it.minutes }, { it.travelMinutes }, { it.walkMetres })
+
+/** One cache per itinerary and direction. Station searches run outside the map lock. */
+internal class StationAccessCache(private val compute: (Int) -> List<JourneyLeg>) {
+    private val tasks = ConcurrentHashMap<Int, FutureTask<List<JourneyLeg>>>()
+
+    operator fun get(station: Int): List<JourneyLeg> {
+        if (Thread.currentThread().isInterrupted) throw InterruptedException()
+        val task = tasks.computeIfAbsent(station) { id -> FutureTask { compute(id) } }
+        task.run()
+        try {
+            return task.get()
+        } catch (e: ExecutionException) {
+            val cause = e.cause ?: throw e
+            // An unreachable station is definitive for this trip. A cancelled search can retry.
+            if (cause !is NoOutdoorRoute) tasks.remove(station, task)
+            throw cause
+        }
+    }
+}
 
 internal class RailNetwork(assets: AssetManager) {
     private val data = JSONObject(assets.open("rail.json").bufferedReader().use { it.readText() })
@@ -135,17 +162,21 @@ internal class RailNetwork(assets: AssetManager) {
                 if (price !in prices || price == 0) continue
                 val bound = entry[from] + exit[to] + 420
                 val earlier = byPrice[price]
-                if (earlier != null && earlier.size == 2 && bound >= earlier.last().seconds)
+                if (
+                    earlier != null &&
+                        earlier.size == STATION_PAIRS_PER_FARE &&
+                        bound >= earlier.last().seconds
+                )
                     continue
                 val tree = routes ?: tree(from).also { routes = it }
                 val rail = tree.cost[tree.best[to]]
                 if (rail == Int.MAX_VALUE) continue
                 val seconds = bound + rail
                 val best = byPrice.getOrPut(price) { mutableListOf() }
-                if (best.size == 2 && seconds >= best.last().seconds) continue
+                if (best.size == STATION_PAIRS_PER_FARE && seconds >= best.last().seconds) continue
                 best.add(Option(from, to, price, seconds))
                 best.sortBy { it.seconds }
-                if (best.size > 2) best.removeAt(2)
+                if (best.size > STATION_PAIRS_PER_FARE) best.removeAt(best.lastIndex)
             }
         }
         return byPrice
@@ -201,8 +232,12 @@ internal class RailNetwork(assets: AssetManager) {
         prices: List<Int>,
     ) {
         private val options by lazy { candidates(base.origin, base.destination, prices.toSet()) }
-        private val before = mutableMapOf<Int, List<JourneyLeg>>()
-        private val after = mutableMapOf<Int, List<JourneyLeg>>()
+        private val before = StationAccessCache { station ->
+            planner.railAccess(base.origin, stations[station], base.rentalTiming)
+        }
+        private val after = StationAccessCache { station ->
+            planner.railAccess(stations[station], base.destination, base.rentalTiming)
+        }
 
         fun plan(price: Int): Journey {
             if (price == 0) return base
@@ -211,22 +246,8 @@ internal class RailNetwork(assets: AssetManager) {
                     val first: List<JourneyLeg>
                     val last: List<JourneyLeg>
                     try {
-                        first =
-                            before.getOrPut(opt.from) {
-                                planner.railAccess(
-                                    base.origin,
-                                    stations[opt.from],
-                                    base.rentalTiming,
-                                )
-                            }
-                        last =
-                            after.getOrPut(opt.to) {
-                                planner.railAccess(
-                                    stations[opt.to],
-                                    base.destination,
-                                    base.rentalTiming,
-                                )
-                            }
+                        first = before[opt.from]
+                        last = after[opt.to]
                     } catch (_: NoOutdoorRoute) {
                         return@mapNotNull null
                     }
@@ -241,8 +262,7 @@ internal class RailNetwork(assets: AssetManager) {
                         base.rentalTiming,
                     )
                 }
-            return choices.minWithOrNull(compareBy({ it.hasEstimates }, { it.minutes }))
-                ?: error("当前行程没有 ${price} 元的轨道方案")
+            return choices.minWithOrNull(railJourneyOrder) ?: error("当前行程没有 ${price} 元的轨道方案")
         }
     }
 }
