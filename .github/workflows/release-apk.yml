@@ -35,9 +35,14 @@ jobs:
           apk="hanghai-bike-${TAG#v}.apk"
           revision=$(gh api "repos/$GH_REPO/git/ref/heads/downloads/$TAG" --jq .object.sha)
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
-          curl --fail --silent --show-error --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw+json' "https://api.github.com/repos/$GH_REPO/contents/$apk?ref=$revision" --output "$apk"
-          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/SHA256SUMS.txt?ref=$revision" > sums
-          awk -v filename="$apk" '$2 == filename' sums > expected
+          git init --quiet
+          git remote add origin "https://github.com/$GH_REPO.git"
+          gh auth setup-git --hostname github.com
+          git lfs install --local
+          git sparse-checkout set --no-cone "/$apk" /SHA256SUMS.txt
+          git fetch --depth=1 --filter=blob:none --no-tags origin "$revision"
+          git checkout --detach "$revision"
+          awk -v filename="$apk" '$2 == filename' SHA256SUMS.txt > expected
           sha256sum --strict --check expected
           printf 'TAG=%s\nREVISION=%s\n' "$TAG" "$revision" >> "$GITHUB_ENV"
       - name: Attach the verified APK and publish
