@@ -35,7 +35,7 @@ import kotlinx.coroutines.delay
 @Composable
 internal fun RideTimerBar(
     timer: RideTimerSnapshot,
-    notificationsEnabled: Boolean,
+    islandMode: IslandCountdownMode,
     onRefresh: () -> Unit,
     onReset: () -> Unit,
     onStop: () -> Unit,
@@ -43,6 +43,7 @@ internal fun RideTimerBar(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val refresh by rememberUpdatedState(onRefresh)
     var now by remember(timer) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    val notificationsEnabled = islandMode != IslandCountdownMode.Disabled
     LaunchedEffect(timer, lifecycle, notificationsEnabled) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var checkedReminder = timer.notified || !notificationsEnabled
@@ -105,8 +106,11 @@ internal fun RideTimerBar(
                 Text("目标还车点 · $it", style = tabularStyle(MaterialTheme.typography.bodySmall),
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            if (!notificationsEnabled)
-                Text("未授权通知，仅在应用内显示计时", style = MaterialTheme.typography.bodySmall)
+            Text(
+                islandMode.statusHint,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

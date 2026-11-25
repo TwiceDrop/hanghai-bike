@@ -77,8 +77,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
@@ -134,7 +132,9 @@ private val Dark =
 private class BikeData(private val context: android.content.Context) {
     val catalog = Catalog.load(context.assets)
     val stationOverview = StationOverview(catalog.stations)
-    val map = CityMap.open(context)
+    @Volatile
+    var mapLoaded: CityMap? = null
+        private set
     val railway by lazy { RailNetwork(context.assets) }
     val planner by lazy {
         JourneyPlanner(
@@ -143,6 +143,13 @@ private class BikeData(private val context: android.content.Context) {
             WalkNetwork.load(context),
         )
     }
+
+    @Synchronized
+    private fun openMapBlocking(): CityMap =
+        mapLoaded ?: CityMap.open(context).also { mapLoaded = it }
+
+    suspend fun awaitMap(): CityMap =
+        mapLoaded ?: withContext(Dispatchers.IO) { runInterruptible { openMapBlocking() } }
 
     companion object {
         @Volatile
@@ -307,17 +314,27 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     var selectedOrigin by rememberSaveable(stateSaver = PlaceSaver) { mutableStateOf<Place?>(null) }
     var destination by rememberSaveable(stateSaver = PlaceSaver) { mutableStateOf<Place?>(null) }
     val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    var cityMap by remember(data) { mutableStateOf(data.mapLoaded) }
     LaunchedEffect(data) {
-        try {
-            coroutineScope {
-                listOf("network.bin", "streets.walkmap")
-                    .map { name ->
-                        async(Dispatchers.IO) { runInterruptible { cachedAsset(appContext, name) } }
-                    }
-                    .awaitAll()
+        coroutineScope {
+            launch(Dispatchers.IO) {
+                try {
+                    val opened = data.awaitMap()
+                    withContext(Dispatchers.Main) { cityMap = opened }
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    android.util.Log.w("HangHaiBike", "Could not open offline city map in advance", e)
+                }
             }
-        } catch (e: java.io.IOException) {
-            android.util.Log.w("HangHaiBike", "Could not prepare route data in advance", e)
+            for (name in listOf("network.bin", "streets.walkmap")) {
+                launch(Dispatchers.IO) {
+                    try {
+                        runInterruptible { cachedAsset(appContext, name) }
+                    } catch (e: java.io.IOException) {
+                        android.util.Log.w("HangHaiBike", "Could not prepare $name in advance", e)
+                    }
+                }
+            }
         }
     }
     val location = rememberHomeLocation()
@@ -357,10 +374,10 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     var relay by remember(plan, selectedFare) { mutableStateOf(RelayProgress()) }
     val timerStore = remember(appContext) { RideTimerStore(appContext) }
     var timer by remember(timerStore) { mutableStateOf<RideTimerSnapshot?>(null) }
-    var notificationsEnabled by remember { mutableStateOf(false) }
+    var islandMode by remember { mutableStateOf(IslandCountdownMode.Disabled) }
     fun refreshTimer() {
         timer = timerStore.restore()
-        if (timer != null) notificationsEnabled = timerStore.notificationsEnabled()
+        if (timer != null) islandMode = timerStore.islandMode()
     }
     LifecycleResumeEffect(timerStore) {
         refreshTimer()
@@ -372,7 +389,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         }
     fun startTimer(target: String?) {
         timer = timerStore.start(rentalTiming.rideLimitMinutes, target)
-        notificationsEnabled = timerStore.notificationsEnabled()
+        islandMode = timerStore.islandMode()
         if (
             Build.VERSION.SDK_INT >= 33 &&
                 context.checkSelfPermission(POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -453,7 +470,13 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     }
     LaunchedEffect(tapped) {
         val point = tapped ?: return@LaunchedEffect
-        val name = withContext(Dispatchers.IO) { data.map.nameAt(point) }
+        val name =
+            try {
+                withContext(Dispatchers.IO) { data.awaitMap().nameAt(point) }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                null
+            }
         val place =
             Place(
                 point,
@@ -567,7 +590,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                 timer?.let { running ->
                     RideTimerBar(
                         timer = running,
-                        notificationsEnabled = notificationsEnabled,
+                        islandMode = islandMode,
                         onRefresh = ::refreshTimer,
                         onReset = {
                             val target =
@@ -583,7 +606,8 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             }
             if (!compactScreen) {
                 TripMapSection(
-                    data = data,
+                    cityMap = cityMap,
+                    stations = data.stationOverview,
                     origin = origin,
                     destination = destination,
                     plan = plan,
@@ -604,7 +628,8 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             ) {
                 if (compactScreen) {
                     TripMapSection(
-                        data = data,
+                        cityMap = cityMap,
+                        stations = data.stationOverview,
                         origin = origin,
                         destination = destination,
                         plan = plan,
@@ -794,7 +819,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     }
     choosing?.let { which ->
         PlacePicker(
-            data.map,
+            cityMap,
             importText,
             which,
             (if (which == Endpoint.Origin) origin?.point else destination?.point)
@@ -854,7 +879,8 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
 
 @Composable
 private fun TripMapSection(
-    data: BikeData,
+    cityMap: CityMap?,
+    stations: StationOverview,
     origin: Place?,
     destination: Place?,
     plan: Journey?,
@@ -868,8 +894,8 @@ private fun TripMapSection(
     onCancelPicking: () -> Unit,
 ) {
     RouteMap(
-        data.map,
-        data.stationOverview,
+        cityMap,
+        stations,
         origin,
         destination,
         plan,

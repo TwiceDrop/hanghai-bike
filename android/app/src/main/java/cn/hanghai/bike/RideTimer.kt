@@ -18,8 +18,12 @@ import kotlin.math.abs
 
 private const val MINUTE_MS = 60_000L
 private const val CHANNEL_ID = "ride_return"
+private const val CHANNEL_LIVE_ID = "ride_return_live"
 private const val REMINDER_ID = 610
+private const val LIVE_ID = 611
 private const val START = "started_elapsed"
+private const val ACTION_RESET = "cn.hanghai.bike.action.RESET_TIMER"
+private const val ACTION_STOP = "cn.hanghai.bike.action.STOP_TIMER"
 
 internal data class RideTimerSnapshot(
     val startedElapsedMs: Long,
@@ -113,12 +117,9 @@ internal class RideTimerStore(private val context: Context) {
             .putBoolean("notified", false)
             .apply()
         notifications?.cancel(REMINDER_ID)
-        notifications?.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "免费还车提醒", NotificationManager.IMPORTANCE_HIGH).apply {
-                enableVibration(true)
-            }
-        )
+        ensureChannels()
         schedule(timer)
+        publishLiveIsland(timer, due = false, enableFloat = true)
         return timer
     }
 
@@ -138,14 +139,40 @@ internal class RideTimerStore(private val context: Context) {
             existing.cancel()
         }
         notifications?.cancel(REMINDER_ID)
+        notifications?.cancel(LIVE_ID)
     }
 
     fun restore(): RideTimerSnapshot? {
         val timer = readValid() ?: return null
-        if (timer.notified) return timer
-        if (timer.reminderDue(SystemClock.elapsedRealtime())) return notifyReturn(timer)
+        ensureChannels()
+        if (timer.notified) {
+            publishLiveIsland(timer, due = true, enableFloat = false)
+            return timer
+        }
+        if (timer.reminderDue(SystemClock.elapsedRealtime())) {
+            val updated = notifyReturn(timer)
+            publishLiveIsland(updated, due = true, enableFloat = false)
+            return updated
+        }
         schedule(timer)
+        publishLiveIsland(timer, due = false, enableFloat = false)
         return timer
+    }
+
+    private fun ensureChannels() {
+        val manager = notifications ?: return
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "免费还车提醒", NotificationManager.IMPORTANCE_HIGH).apply {
+                enableVibration(true)
+            }
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_LIVE_ID, "上岛与通知栏实况倒计时", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
+            }
+        )
     }
 
     private fun schedule(timer: RideTimerSnapshot) {
@@ -172,7 +199,17 @@ internal class RideTimerStore(private val context: Context) {
 
     fun onAlarm(startedElapsedMs: Long) {
         val timer = readValid() ?: return
-        if (timer.acceptsAlarm(startedElapsedMs, SystemClock.elapsedRealtime())) notifyReturn(timer)
+        if (timer.acceptsAlarm(startedElapsedMs, SystemClock.elapsedRealtime())) {
+            val updated = notifyReturn(timer)
+            publishLiveIsland(updated, due = true, enableFloat = true)
+        }
+    }
+
+    fun onNotificationAction(action: String?) {
+        when (action) {
+            ACTION_RESET -> readValid()?.let { reset(it.limitMinutes, it.targetStation) }
+            ACTION_STOP -> stop()
+        }
     }
 
     fun notificationsEnabled() =
@@ -180,26 +217,113 @@ internal class RideTimerStore(private val context: Context) {
             notifications.getNotificationChannel(CHANNEL_ID)?.importance !=
                 NotificationManager.IMPORTANCE_NONE
 
-    private fun notifyReturn(timer: RideTimerSnapshot): RideTimerSnapshot {
-        val manager = notifications ?: return timer
+    fun islandMode(): IslandCountdownMode =
+        resolveIslandCountdownMode(context, notifications, notificationsEnabled())
+
+    private fun openAppIntent(): PendingIntent =
+        PendingIntent.getActivity(
+            context,
+            REMINDER_ID,
+            Intent(context, MainActivity::class.java)
+                .addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                ),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+    private fun actionIntent(action: String, code: Int): PendingIntent =
+        PendingIntent.getBroadcast(
+            context,
+            code,
+            Intent(context, RideTimerReceiver::class.java).setAction(action),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+    private fun canNotify(): Boolean {
         if (
             Build.VERSION.SDK_INT >= 33 &&
                 context.checkSelfPermission(POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         )
-            return timer
-        if (!notificationsEnabled()) return timer
-        val openApp =
-            PendingIntent.getActivity(
-                context,
-                REMINDER_ID,
-                Intent(context, MainActivity::class.java)
-                    .addFlags(
-                        Intent.FLAG_ACTIVITY_NEW_TASK or
-                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                            Intent.FLAG_ACTIVITY_SINGLE_TOP
-                    ),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            return false
+        return notifications?.areNotificationsEnabled() == true
+    }
+
+    private fun publishLiveIsland(
+        timer: RideTimerSnapshot,
+        due: Boolean,
+        enableFloat: Boolean,
+    ) {
+        val manager = notifications ?: return
+        if (!canNotify()) return
+        if (manager.getNotificationChannel(CHANNEL_LIVE_ID)?.importance == NotificationManager.IMPORTANCE_NONE) {
+            return
+        }
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val nowWall = System.currentTimeMillis()
+        val remainingMs = timer.remainingLimitMs(nowElapsed)
+        val isDue = due || timer.reminderDue(nowElapsed)
+        val endWallMs = nowWall + remainingMs
+        val statusLabel =
+            when {
+                remainingMs < 0 -> "已超免费时长"
+                isDue -> "准备还车"
+                else -> "免费骑行中"
+            }
+        val title =
+            when {
+                remainingMs < 0 -> "免费还车 · 已超时"
+                isDue -> "即将超时 · 请尽快还车"
+                else -> "免费还车倒计时 · ${timer.limitMinutes} 分钟上限"
+            }
+        val subtitle = timer.targetStation?.let { "目标还车点 · $it" } ?: "记得及时还车再借"
+        val resetAction =
+            Notification.Action.Builder(null, "还车再借", actionIntent(ACTION_RESET, LIVE_ID + 1)).build()
+        val stopAction =
+            Notification.Action.Builder(null, "停止计时", actionIntent(ACTION_STOP, LIVE_ID + 2)).build()
+        val builder =
+            Notification.Builder(context, CHANNEL_LIVE_ID)
+                .setSmallIcon(R.drawable.ic_bike_timer)
+                .setContentTitle(title)
+                .setContentText(subtitle)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setCategory(Notification.CATEGORY_PROGRESS)
+                .setWhen(endWallMs)
+                .setShowWhen(true)
+                .setUsesChronometer(true)
+                .setChronometerCountDown(true)
+                .setContentIntent(openAppIntent())
+                .addAction(resetAction)
+                .addAction(stopAction)
+        if (Build.VERSION.SDK_INT >= 36) {
+            builder.setRequestPromotedOngoing(true)
+            builder.setShortCriticalText(shortIslandChipText(remainingMs, isDue))
+        }
+        if (hasXiaomiFocusPermission(context)) {
+            attachHyperIslandExtras(
+                context = context,
+                builder = builder,
+                title = title,
+                subtitle = subtitle,
+                statusLabel = statusLabel,
+                endWallMs = endWallMs,
+                totalMs = timer.limitMinutes * MINUTE_MS,
+                nowWallMs = nowWall,
+                enableFloat = enableFloat,
             )
+        }
+        try {
+            manager.notify(LIVE_ID, builder.build())
+        } catch (_: SecurityException) {
+            // Permission may have been revoked between check and notify.
+        }
+    }
+
+    private fun notifyReturn(timer: RideTimerSnapshot): RideTimerSnapshot {
+        val manager = notifications ?: return timer
+        if (!canNotify() || !notificationsEnabled()) return timer
         val target = timer.targetStation?.let { "请到「$it」还车。" } ?: "请就近还车。"
         val remaining = timer.remainingLimitMs(SystemClock.elapsedRealtime())
         val status =
@@ -207,11 +331,11 @@ internal class RideTimerStore(private val context: Context) {
             else formatTimerDuration(remaining)
         val notification =
             Notification.Builder(context, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setSmallIcon(R.drawable.ic_bike_timer)
                 .setContentTitle("免费还车提醒 · 上限 ${timer.limitMinutes} 分钟")
                 .setContentText("$status，$target")
                 .setCategory(Notification.CATEGORY_REMINDER)
-                .setContentIntent(openApp)
+                .setContentIntent(openAppIntent())
                 .setAutoCancel(true)
                 .build()
         try {
@@ -226,6 +350,11 @@ internal class RideTimerStore(private val context: Context) {
 
 class RideTimerReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        RideTimerStore(context).onAlarm(intent.getLongExtra(START, -1L))
+        val store = RideTimerStore(context)
+        when (intent.action) {
+            ACTION_RESET,
+            ACTION_STOP -> store.onNotificationAction(intent.action)
+            else -> store.onAlarm(intent.getLongExtra(START, -1L))
+        }
     }
 }

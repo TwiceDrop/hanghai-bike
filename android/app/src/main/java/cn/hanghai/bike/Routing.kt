@@ -1,14 +1,17 @@
 package cn.hanghai.bike
 
 import android.content.res.AssetManager
-import kotlin.math.hypot
+import kotlin.math.sqrt
 
 const val METRES_PER_LON = 96_200.0
 const val METRES_PER_LAT = 110_850.0
 
 data class GeoPoint(val lon: Double, val lat: Double) {
-    fun distanceTo(other: GeoPoint): Double =
-        hypot((lon - other.lon) * METRES_PER_LON, (lat - other.lat) * METRES_PER_LAT)
+    fun distanceTo(other: GeoPoint): Double {
+        val dx = (lon - other.lon) * METRES_PER_LON
+        val dy = (lat - other.lat) * METRES_PER_LAT
+        return sqrt(dx * dx + dy * dy)
+    }
 }
 
 data class Station(

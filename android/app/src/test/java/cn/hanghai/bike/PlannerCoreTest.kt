@@ -1,5 +1,6 @@
 package cn.hanghai.bike
 
+import java.nio.ByteBuffer
 import java.text.Normalizer
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
@@ -720,5 +721,107 @@ class PlannerCoreTest {
         assertEquals(120.25, bounds.east, 1e-6)
         assertEquals(30.25, bounds.south, 1e-6)
         assertEquals(30.29, bounds.north, 1e-6)
+    }
+
+    @Test
+    fun hyperIslandPayloadBuildsValidCountdownAndEscapesText() {
+        assertEquals("已超时", shortIslandChipText(-1_000L, due = true))
+        assertEquals("快还车", shortIslandChipText(180_000L, due = true))
+        assertEquals("剩15分", shortIslandChipText(14 * 60_000L + 1_000L, due = false))
+
+        val countdown =
+            buildHyperIslandParamJson(
+                title = "免费还车 \"测试\"",
+                subtitle = "目标：杭州\\西湖\n2号桩",
+                statusLabel = "免费骑行中",
+                timerWhenWallMs = 2_000_000L,
+                timerTotalMs = 3_300_000L,
+                nowWallMs = 1_000_000L,
+                enableFloat = true,
+            )
+        assertTrue(countdown.contains(""""param_v2""""))
+        assertTrue(countdown.contains(""""param_island""""))
+        assertTrue(countdown.contains(""""smallIslandArea""""))
+        assertTrue(countdown.contains(""""bigIslandArea""""))
+        assertTrue(countdown.contains(""""timerType":-1"""))
+        assertTrue(countdown.contains("""\"测试\""""))
+        assertTrue(countdown.contains("""杭州\\西湖\n2号桩"""))
+
+        val overtime =
+            buildHyperIslandParamJson(
+                title = "免费还车 · 已超时",
+                subtitle = "请就近还车",
+                statusLabel = "已超免费时长",
+                timerWhenWallMs = 900_000L,
+                timerTotalMs = 3_300_000L,
+                nowWallMs = 1_000_000L,
+                enableFloat = true,
+            )
+        assertTrue(overtime.contains(""""timerType":1"""))
+    }
+
+    @Test
+    fun streetTileGridCoversViewSeamlesslyAndRespectsZoomCutoff() {
+        val samplePoint = GeoPoint(120.20, 30.25)
+        val view =
+            GeoBounds(
+                samplePoint.lon - 0.008,
+                samplePoint.lat - 0.005,
+                samplePoint.lon + 0.008,
+                samplePoint.lat + 0.005,
+            )
+        assertTrue(visibleTileKeys(view, 25_000.0, detail = 2, dark = false).isEmpty())
+
+        val keys = visibleTileKeys(view, 1200.0, detail = 3, dark = false)
+        assertTrue(keys.isNotEmpty())
+        assertTrue(keys.size <= 24)
+        val first = keys.first()
+        val eastNeighbor = first.copy(tx = first.tx + 1)
+        val northNeighbor = first.copy(ty = first.ty + 1)
+        assertEquals(first.bounds().east, eastNeighbor.bounds().west, 1e-12)
+        assertEquals(first.bounds().north, northNeighbor.bounds().south, 1e-12)
+        val padded = first.queryBounds()
+        assertTrue(padded.west < first.bounds().west)
+        assertTrue(padded.east > first.bounds().east)
+        assertTrue(padded.south < first.bounds().south)
+        assertTrue(padded.north > first.bounds().north)
+    }
+
+    @Test
+    fun indexedGraphDistanceAndNearestAvoidOverflowAndRespectRadius() {
+        val magic = 0x48424332
+        val lon0 = 120_200_000
+        val lat0 = 30_250_000
+        val lon1 = 120_202_000 // ~192.4 m east
+        val lat1 = 30_251_000 // ~110.85 m north -> ~222 m diagonal
+        val tx = kotlin.math.floor((lon0 / 1e6) * 200).toInt()
+        val ty = kotlin.math.floor((lat0 / 1e6) * 200).toInt()
+        val tileKey = (tx shl 16) or ty
+        val buf = ByteBuffer.allocate(16 + 12 + 3 * 12)
+        buf.putInt(magic)
+        buf.putInt(1) // tileCount
+        buf.putInt(2) // nodeCount
+        buf.putInt(0) // edgeCount
+        buf.putInt(tileKey)
+        buf.putInt(0)
+        buf.putInt(2)
+        buf.putInt(lon0)
+        buf.putInt(lat0)
+        buf.putInt(0)
+        buf.putInt(lon1)
+        buf.putInt(lat1)
+        buf.putInt(0)
+        buf.putInt(0)
+        buf.putInt(0)
+        buf.putInt(0)
+        buf.rewind()
+
+        val graph = IndexedGraph(buf, magic)
+        val p0 = graph.point(0)
+        val p1 = graph.point(1)
+        assertEquals(p0.distanceTo(p1), graph.distance(0, 1), 1e-6)
+        assertEquals(p0.distanceTo(p1), graph.distance(0, p1), 1e-6)
+        assertEquals(listOf(0), graph.nearest(p0, radius = 100.0, count = 5).map { it.node })
+        assertEquals(listOf(0, 1), graph.nearest(p0, radius = 300.0, count = 5).map { it.node })
     }
 }

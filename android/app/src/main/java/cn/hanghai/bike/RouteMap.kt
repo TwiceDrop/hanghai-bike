@@ -71,12 +71,17 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -206,7 +211,7 @@ private fun fitCameraInSafeArea(bounds: GeoBounds, viewSize: IntSize, density: D
 
 @Composable
 internal fun RouteMap(
-    store: CityMap,
+    store: CityMap?,
     stations: StationOverview,
     origin: Place?,
     destination: Place?,
@@ -472,37 +477,73 @@ internal fun RouteMap(
             }
         }
     val widthPx = viewSize.width
-    val rasters = remember(store, widthPx, density, dark) { LruCache<LayerKey, StreetRaster>(4) }
-    var layer by remember(rasters) { mutableStateOf<StreetRaster?>(null) }
-    LaunchedEffect(rasters) {
-        if (widthPx == 0) return@LaunchedEffect
+    val tileCache = remember(store, density, dark) { LruCache<StreetTileKey, StreetTile>(28) }
+    val labelCache = remember(store) { LruCache<LayerKey, List<MapPlace>>(6) }
+    var scene by remember(tileCache) { mutableStateOf<StreetScene?>(null) }
+    LaunchedEffect(tileCache, widthPx, viewSize.height) {
+        val mapStore = store ?: return@LaunchedEffect
+        if (widthPx == 0 || viewSize.height == 0) return@LaunchedEffect
+        val viewportSize = Size(widthPx.toFloat(), viewSize.height.toFloat())
         snapshotFlow {
-                if (touching || viewSize.height == 0) null
-                else
-                    LayerKey.forStreetView(
-                        camera.centre,
-                        camera.widthMetres,
-                        viewSize.height.toDouble() / widthPx,
-                    )
+                if (touching || camera.widthMetres >= 18_000) null
+                else {
+                    val key =
+                        LayerKey.forStreetView(
+                            camera.centre,
+                            camera.widthMetres,
+                            viewportSize.height / widthPx.toDouble(),
+                        ) ?: return@snapshotFlow null
+                    Triple(key, camera.bounds(viewportSize), camera.widthMetres)
+                }
             }
-            .collectLatest { key ->
-                // A gesture cancels pending work but keeps the last raster available to draw.
-                if (key == null) return@collectLatest
-                rasters.get(key)?.let {
-                    layer = it
+            .collectLatest { req ->
+                if (req == null) return@collectLatest
+                val (key, viewBounds, widthMetres) = req
+                val wanted = visibleTileKeys(viewBounds, widthMetres, key.detail, dark)
+                if (wanted.isEmpty()) return@collectLatest
+                val cachedLabels = labelCache.get(key)
+                val cachedTiles = wanted.mapNotNull(tileCache::get)
+                if (cachedTiles.size == wanted.size && cachedLabels != null) {
+                    scene = StreetScene(streetZoomBand(widthMetres), cachedTiles, cachedLabels)
                     return@collectLatest
                 }
-                delay(100)
-                val vectors =
+                delay(80)
+                // Read SQLite sequentially over the single read-only connection, then rasterize tiles in parallel.
+                val (labels, decoded) =
                     runInterruptible(Dispatchers.IO) {
-                        measureHome(HomeWork.Layer) { MapLayer.load(store, key) }
+                        val l =
+                            cachedLabels
+                                ?: measureHome(HomeWork.Layer) { mapStore.labels(key.bounds, 450) }
+                        val missing = wanted.filter { tileCache.get(it) == null }
+                        val vectors =
+                            missing.map { tileKey ->
+                                tileKey to
+                                    measureHome(HomeWork.Layer) {
+                                        MapLayer.loadTileVectors(mapStore, tileKey)
+                                    }
+                            }
+                        l to vectors
                     }
-                val raster =
-                    runInterruptible(Dispatchers.Default) {
-                        measureHome(HomeWork.Layer) { vectors.raster(widthPx, density, dark) }
-                    }
-                rasters.put(key, raster)
-                layer = raster
+                if (cachedLabels == null) labelCache.put(key, labels)
+                if (decoded.isNotEmpty()) {
+                    val built =
+                        coroutineScope {
+                            decoded.map { (tileKey, vectors) ->
+                                async(Dispatchers.Default) {
+                                    measureHome(HomeWork.Layer) {
+                                        MapLayer.rasterizeTile(tileKey, vectors, density)
+                                    }
+                                }
+                            }.awaitAll()
+                        }
+                    for (tile in built) tileCache.put(tile.key, tile)
+                }
+                scene =
+                    StreetScene(
+                        streetZoomBand(widthMetres),
+                        wanted.mapNotNull(tileCache::get),
+                        labels,
+                    )
             }
     }
     if (coincident.isNotEmpty()) {
@@ -611,21 +652,31 @@ internal fun RouteMap(
             measureHome(HomeWork.MapDraw) {
                 drawRect(if (dark) Color(0xFF202B26) else Color(0xFFE9EFE4))
                 val view = camera.bounds(size)
-                val detailLayer =
-                    layer?.takeIf {
-                        camera.widthMetres < 18_000 &&
-                            it.key.bounds.east >= view.west &&
-                            it.key.bounds.west <= view.east &&
-                            it.key.bounds.north >= view.south &&
-                            it.key.bounds.south <= view.north
-                    }
+                val currentScene = scene?.takeIf { camera.widthMetres < 18_000 }
+                val activeTiles =
+                    currentScene
+                        ?.tiles
+                        ?.filter {
+                            it.bounds.east >= view.west &&
+                                it.bounds.west <= view.east &&
+                                it.bounds.north >= view.south &&
+                                it.bounds.south <= view.north
+                        }
+                        .orEmpty()
                 val covered =
-                    detailLayer?.key?.bounds?.let {
-                        it.west <= view.west &&
-                            it.east >= view.east &&
-                            it.south <= view.south &&
-                            it.north >= view.north
-                    } == true
+                    currentScene != null &&
+                        activeTiles.isNotEmpty() &&
+                        currentScene.zoomBand == streetZoomBand(camera.widthMetres) &&
+                        visibleTileKeys(
+                                view,
+                                camera.widthMetres,
+                                streetDetailForWidth(camera.widthMetres),
+                                dark,
+                            )
+                            .let { wanted ->
+                                wanted.isNotEmpty() &&
+                                    wanted.all { req -> activeTiles.any { it.key == req } }
+                            }
                 if (!covered)
                     overviewImage?.let { image ->
                         val corner =
@@ -642,16 +693,22 @@ internal fun RouteMap(
                                 ),
                         )
                     }
-                detailLayer?.let {
-                    val centre = camera.offset(it.key.centre, size)
-                    val scale = (size.width / camera.widthMetres).toFloat() / it.pixelsPerMetre
+                if (activeTiles.isNotEmpty()) {
                     measureHome(HomeWork.Streets) {
-                        withTransform({
-                            translate(centre.x, centre.y)
-                            scale(scale, scale, Offset.Zero)
-                            translate(-it.image.width / 2f, -it.image.height / 2f)
-                        }) {
-                            drawImage(it.image)
+                        for (tile in activeTiles) {
+                            val tl =
+                                camera.offset(GeoPoint(tile.bounds.west, tile.bounds.north), size)
+                            val br =
+                                camera.offset(GeoPoint(tile.bounds.east, tile.bounds.south), size)
+                            val left = floor(tl.x).toInt()
+                            val top = floor(tl.y).toInt()
+                            val right = ceil(br.x).toInt().coerceAtLeast(left + 1)
+                            val bottom = ceil(br.y).toInt().coerceAtLeast(top + 1)
+                            drawImage(
+                                tile.image,
+                                dstOffset = IntOffset(left, top),
+                                dstSize = IntSize(right - left, bottom - top),
+                            )
                         }
                     }
                 }
@@ -659,7 +716,7 @@ internal fun RouteMap(
                     drawLabels(
                         labelPaint,
                         labelPlacementScratch,
-                        detailLayer?.labels.orEmpty(),
+                        currentScene?.labels.orEmpty(),
                         camera,
                         view,
                         origin?.let { camera.offset(it.point, size) } ?: Offset.Unspecified,
