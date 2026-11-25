@@ -231,6 +231,7 @@ internal class RailNetwork(assets: AssetManager) {
         private val planner: JourneyPlanner,
         private val catalog: Catalog,
         prices: List<Int>,
+        private val avoided: Set<String> = emptySet(),
     ) {
         private val options by lazy {
             candidates(
@@ -241,10 +242,10 @@ internal class RailNetwork(assets: AssetManager) {
             )
         }
         private val before = StationAccessCache { station ->
-            planner.railAccess(base.origin, stations[station], base.rentalTiming)
+            planner.railAccess(base.origin, stations[station], base.rentalTiming, avoided)
         }
         private val after = StationAccessCache { station ->
-            planner.railAccess(stations[station], base.destination, base.rentalTiming)
+            planner.railAccess(stations[station], base.destination, base.rentalTiming, avoided)
         }
 
         fun plan(price: Int): Journey {

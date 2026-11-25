@@ -20,21 +20,25 @@ internal val TravelMode.amapMode: AmapMode?
             TravelMode.Rail -> null
         }
 
-internal fun amapRouteIntent(leg: JourneyLeg): Intent {
-    val mode = requireNotNull(leg.mode.amapMode)
-    val from = leg.from.point
-    val to = leg.to.point
+internal fun amapRouteIntent(leg: JourneyLeg): Intent =
+    amapRouteIntent(leg.from, leg.to, requireNotNull(leg.mode.amapMode))
+
+internal fun amapRouteIntent(from: Place?, to: Place, mode: AmapMode): Intent {
     fun coordinate(value: Double) = String.format(Locale.ROOT, "%.7f", value)
     val uri =
         Uri.parse("amapuri://route/plan/")
             .buildUpon()
             .appendQueryParameter("sourceApplication", "杭海骑行")
-            .appendQueryParameter("slat", coordinate(from.lat))
-            .appendQueryParameter("slon", coordinate(from.lon))
-            .appendQueryParameter("sname", leg.from.name)
-            .appendQueryParameter("dlat", coordinate(to.lat))
-            .appendQueryParameter("dlon", coordinate(to.lon))
-            .appendQueryParameter("dname", leg.to.name)
+            .apply {
+                if (from != null) {
+                    appendQueryParameter("slat", coordinate(from.point.lat))
+                    appendQueryParameter("slon", coordinate(from.point.lon))
+                    appendQueryParameter("sname", from.name)
+                }
+            }
+            .appendQueryParameter("dlat", coordinate(to.point.lat))
+            .appendQueryParameter("dlon", coordinate(to.point.lon))
+            .appendQueryParameter("dname", to.name)
             // AMap converts both OSM/WGS84 endpoints to its map datum.
             .appendQueryParameter("dev", "1")
             .appendQueryParameter("t", mode.code)
@@ -43,9 +47,12 @@ internal fun amapRouteIntent(leg: JourneyLeg): Intent {
     return Intent(Intent.ACTION_VIEW, uri).setPackage("com.autonavi.minimap")
 }
 
-internal fun openAmapRoute(context: Context, leg: JourneyLeg): String? {
+internal fun openAmapRoute(context: Context, leg: JourneyLeg): String? =
+    openAmapRoute(context, amapRouteIntent(leg))
+
+internal fun openAmapRoute(context: Context, intent: Intent): String? {
     return try {
-        context.startActivity(amapRouteIntent(leg))
+        context.startActivity(intent)
         null
     } catch (_: ActivityNotFoundException) {
         "请安装或更新高德地图，再回到路线重试。路线已保留。"

@@ -185,11 +185,121 @@ class OfflineJourneyTest {
     }
 
     @Test
+    fun avoidingExactDocksAndRenewalSelectsOtherReachableOutdoorStations() {
+        val catalog = Catalog.load(context.assets)
+        val roads = RoadNetwork.load(context)
+        val planner = JourneyPlanner(catalog, Planner(catalog, roads), WalkNetwork.load(context))
+        fun closest(point: GeoPoint) =
+            catalog.stations
+                .filter { it.city == "杭州" && !it.inactive }
+                .minBy { it.point.distanceTo(point) }
+                .asPlace()
+        val start = closest(GeoPoint(120.1198, 30.2817))
+        val end = closest(GeoPoint(120.2855, 30.3099))
+        val original = planner.plan(start, end)
+        val renewal = original.legs.first { it.renewAfter }.to
+        val avoided = setOfNotNull(start.stationId, renewal.stationId, end.stationId)
+        val trip = planner.plan(start, end, avoided = avoided)
+        val rides = trip.legs.filter { it.mode == TravelMode.Ride }
+        assertTrue(rides.any { it.renewAfter })
+        assertFalse(trip.returnStation.id in avoided)
+        assertEquals(start.point, trip.legs.first().path.points.first())
+        assertEquals(end.point, trip.legs.last().path.points.last())
+        for ((a, b) in trip.legs.zipWithNext()) assertEquals(
+            a.path.points.last(),
+            b.path.points.first(),
+        )
+        for (ride in rides) {
+            assertFalse(ride.from.stationId in avoided || ride.to.stationId in avoided)
+            assertFalse(ride.path.straightLine)
+            assertFalse(
+                ride.path.points.zipWithNext().any { (a, b) -> roads.campuses.blocks(a, b) }
+            )
+        }
+        val rail = RailNetwork(context.assets)
+        val tiers = rail.tripFares(start, end)
+        val multimodal =
+            rail.FarePlanner(trip, planner, catalog, tiers, avoided).plan(tiers.first { it > 0 })
+        val connections = multimodal.legs.filter { it.mode == TravelMode.Ride }
+        assertTrue(connections.isNotEmpty())
+        assertTrue(connections.none { it.from.stationId in avoided || it.to.stationId in avoided })
+        val bothTransfers = setOf(catalog.transfer.first.id, catalog.transfer.second.id)
+        val crossing =
+            planner.plan(
+                catalog.example.first.asPlace(),
+                catalog.example.second.asPlace(),
+                avoided = bothTransfers,
+            )
+        val transfer = crossing.legs.single { it.mode == TravelMode.Transfer }
+        assertEquals(bothTransfers, setOf(transfer.from.stationId, transfer.to.stationId))
+    }
+
+    @Test
+    fun nearbyStationsRankVerifiedWalksAndExcludeBothKindsOfBlockedIds() {
+        val catalog = Catalog.load(context.assets)
+        val walks = WalkNetwork.load(context)
+        val planner = JourneyPlanner(catalog, Planner(catalog, RoadNetwork.load(context)), walks)
+        val dock = catalog.byId.getValue("hn:500002538")
+        val first = planner.nearbyStations(dock.point, excludeStationId = dock.id).first()
+        val nearby = planner.nearbyStations(dock.point, 2, dock.id, setOf(first.station.id))
+        assertEquals(2, nearby.size)
+        assertEquals(nearby.sortedBy { it.walk.metres }, nearby)
+        for ((station, walk) in nearby) {
+            assertFalse(station.id == dock.id || station.id == first.station.id || station.inactive)
+            assertFalse(walk.straightLine)
+            assertEquals(walks.path(dock.point, station.point)!!.metres, walk.metres, .01)
+        }
+        assertTrue(planner.nearbyStations(dock.point, 0).isEmpty())
+        val remote = planner.nearbyStations(GeoPoint(118.0, 29.0))
+        assertEquals(3, remote.size)
+        assertTrue(remote.all { it.walk.straightLine })
+        assertEquals(remote.sortedBy { it.walk.metres }, remote)
+        val allIds = catalog.byId.keys
+        assertTrue(planner.nearbyStations(dock.point, avoided = allIds).isEmpty())
+        assertEquals(
+            dock.point,
+            planner.plan(dock.asPlace(), dock.asPlace(), avoided = allIds).returnStation.point,
+        )
+    }
+
+    @Test
+    fun permanentAvoidanceStoresIndependentSnapshots() {
+        val isolated =
+            object : android.content.ContextWrapper(context) {
+                override fun getSharedPreferences(name: String, mode: Int) =
+                    baseContext.getSharedPreferences("test_" + name, mode)
+            }
+        val store = AvoidedStations(isolated)
+        store.clear()
+        try {
+            val earlier = store.toggle("one")
+            val saved = store.set("two", true)
+            assertEquals(setOf("one"), earlier)
+            assertEquals(setOf("one", "two"), AvoidedStations(isolated).all())
+            (saved as MutableSet).clear()
+            (store.all() as MutableSet).clear()
+            assertEquals(setOf("one", "two"), store.all())
+            assertEquals(setOf("one"), store.toggle("two"))
+            assertEquals(emptySet<String>(), store.set("one", false))
+            store.set("one", true)
+            assertTrue(store.clear().isEmpty())
+            assertTrue(AvoidedStations(isolated).all().isEmpty())
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
     fun amapRoutesUseCorrectModesDatumAndEncodedEndpoints() {
         val from = Place(GeoPoint(120.2950, 30.4244), "借车 A&B", "hz:1")
         val to = Place(GeoPoint(120.3880, 30.4428), "还车#2 + 西", "hz:2")
         val ride =
             JourneyLeg(from, to, TravelMode.Ride, RidePath(listOf(from.point, to.point), 1000.0))
+        val direct = amapRouteIntent(null, to, AmapMode.Ride).data!!
+        assertNull(direct.getQueryParameter("slat"))
+        assertNull(direct.getQueryParameter("sname"))
+        assertEquals(to.name, direct.getQueryParameter("dname"))
+        assertEquals("3", direct.getQueryParameter("t"))
         for (mode in listOf(TravelMode.Walk, TravelMode.Transfer, TravelMode.Ride)) {
             val intent = amapRouteIntent(ride.copy(mode = mode))
             val uri = intent.data!!

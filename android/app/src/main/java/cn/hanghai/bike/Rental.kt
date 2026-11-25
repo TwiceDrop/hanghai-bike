@@ -58,16 +58,22 @@ internal class RentalStops(catalog: Catalog, private val bikes: Planner) {
 
     private data class Candidate(val station: Station, val index: Int, val cost: Double)
 
-    fun split(leg: JourneyLeg, timing: RentalTiming): List<JourneyLeg> {
+    fun split(
+        leg: JourneyLeg,
+        timing: RentalTiming,
+        avoided: Set<String> = emptySet(),
+    ): List<JourneyLeg> {
         if (!leg.path.needsRenewal(timing)) return listOf(leg)
         val result = mutableListOf<JourneyLeg>()
-        val used = mutableSetOf(leg.from.stationId, leg.to.stationId)
+        val used = avoided.toMutableSet()
+        leg.from.stationId?.let(used::add)
+        leg.to.stationId?.let(used::add)
         val search = bikes.newSearch()
         var current = leg
         while (current.path.needsRenewal(timing)) {
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
             val parts =
-                cut(current, used, timing, timing.limitMetres, search)
+                cut(current, timing, timing.limitMetres, search, used)
                     // A sparse first stretch can exceed a short preference. Keep finding later
                     // stops.
                     ?: if (timing.rideLimitMinutes < RentalTiming.limits.last) {
@@ -77,12 +83,12 @@ internal class RentalStops(catalog: Catalog, private val bikes: Planner) {
                                 current.path.planningMetres() - 1000,
                             )
                         if (fallback > timing.limitMetres)
-                            cut(current, used, timing, fallback, search)
+                            cut(current, timing, fallback, search, used)
                         else null
                     } else null
             if (parts == null) break
             result.add(parts.first)
-            used.add(parts.first.to.stationId)
+            parts.first.to.stationId?.let(used::add)
             current = parts.second
         }
         result.add(current)
@@ -91,10 +97,10 @@ internal class RentalStops(catalog: Catalog, private val bikes: Planner) {
 
     private fun cut(
         leg: JourneyLeg,
-        used: Set<String?>,
         timing: RentalTiming,
         limit: Double,
         search: SearchWorkspace,
+        avoided: Set<String> = emptySet(),
     ): Pair<JourneyLeg, JourneyLeg>? {
         val route = leg.path
         val shape = route.points
@@ -111,7 +117,7 @@ internal class RentalStops(catalog: Catalog, private val bikes: Planner) {
             for (x in cx - 1..cx + 1) for (y in cy - 1..cy + 1) for (s in
                 stations[cell(x, y)].orEmpty()) {
                 val gap = s.point.distanceTo(point)
-                if (gap <= 1250 && s.id !in used && at + gap <= limit)
+                if (gap <= 1250 && s.id !in avoided && at + gap <= limit)
                     candidates.add(Candidate(s, index, gap * 3 + abs(timing.targetMetres - at)))
             }
         }

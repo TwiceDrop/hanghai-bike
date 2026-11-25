@@ -14,6 +14,32 @@ import org.junit.Test
 
 class PlannerCoreTest {
     @Test
+    fun stationDetailsDistinguishVerifiedSamplesAndEstimatedWalks() {
+        val station =
+            Station("test", "站点", "杭州", GeoPoint(120.3, 30.4), "007", false, "", "", false)
+        assertEquals("底表收录（未现场核对）", station.verificationLabel())
+        assertEquals(
+            "叮达样本已核对 · 2026-01-02",
+            station.copy(checked = true, date = "2026-01-02").verificationLabel(),
+        )
+        val walk = RidePath(listOf(station.point), 185.0)
+        assertEquals("步行 185 米 · 约 3 分钟", walk.walkLabel())
+        assertEquals("直线 185 米 · 步行粗估 4 分钟", walk.copy(straightLine = true).walkLabel())
+    }
+
+    @Test
+    fun clearingTripAvoidanceRetainsPermanentStationsAndProtectsBothTransferStops() {
+        val permanent = setOf("both", "closed", "transferA")
+        val session = setOf("both", "full", "transferB")
+        val transfers = setOf("transferA", "transferB")
+        assertEquals(
+            setOf("both", "closed", "full"),
+            effectiveAvoided(permanent, session, transfers),
+        )
+        assertEquals(setOf("both", "closed"), effectiveAvoided(permanent, emptySet(), transfers))
+    }
+
+    @Test
     fun rentalDistancesAndRenewalThresholdFollowPace() {
         val defaults = RentalTiming()
         assertEquals(55, defaults.rideLimitMinutes)
