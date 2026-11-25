@@ -1,0 +1,98 @@
+package cn.hanghai.bike
+
+import kotlin.random.Random
+import org.junit.Assert.*
+import org.junit.Test
+
+class PlannerCoreTest {
+    @Test
+    fun queuePreservesCostsAndNodesAcrossGrowthAndTies() {
+        val random = Random(37)
+        val queue = SearchQueue()
+        val scores = IntArray(1200) { random.nextInt(80) }
+        val seen = mutableSetOf<Int>()
+        scores.forEachIndexed { i, score -> queue.add(i, i + 0.25, score.toDouble()) }
+        for (score in scores.sorted()) {
+            assertEquals(score.toDouble(), queue.score, 0.0)
+            assertTrue(seen.add(queue.node))
+            assertEquals(score, scores[queue.node])
+            assertEquals(queue.node + 0.25, queue.cost, 0.0)
+            queue.remove()
+        }
+        assertEquals(0, queue.size)
+    }
+
+    @Test
+    fun missingNodesAndParentsStayDistinctAcrossPages() {
+        val pages = SearchPages(1031)
+        for (id in listOf(0, 511, 512, 1024, 1030)) {
+            assertEquals(Double.POSITIVE_INFINITY, pages.cost(id), 0.0)
+            assertEquals(-1, pages.previous(id))
+            pages.set(id, id * 0.5, id - 1)
+        }
+        assertEquals(515.0, pages.cost(1030), 0.0)
+        assertEquals(511, pages.previous(512))
+    }
+
+    @Test
+    fun searchCutoffPreservesHigherVotesAndDeterministicTies() {
+        val lists =
+            listOf((1..3000).toList().toIntArray(), intArrayOf(2900, 3000), intArrayOf(3000))
+        val ids = mutableSetOf(9000)
+        addFuzzyCandidates(ids, lists, 1)
+        assertEquals((1..2398).toSet() + setOf(2900, 3000, 9000), ids)
+        ids.clear()
+        addFuzzyCandidates(ids, lists, 2)
+        assertEquals(setOf(2900, 3000), ids)
+        addFuzzyCandidates(ids, listOf(intArrayOf()), 1)
+        assertEquals(setOf(2900, 3000), ids)
+    }
+
+    @Test
+    fun importedCoordinatesAcceptBothOrdersAndRespectTheSelectedDatum() {
+        val gps = parseMapPlace("30.24918，120.16863", rawGcj = false)!!
+        val amap = parseMapPlace("120.16863,30.24918")!!
+        assertEquals(GeoPoint(120.16863, 30.24918), gps.point)
+        assertEquals(amap.point, parseMapPlace("30.24918，120.16863")!!.point)
+        assertTrue(amap.point.distanceTo(gps.point) in 300.0..850.0)
+        assertNull(parseMapPlace("123,456"))
+    }
+
+    @Test
+    fun cheapestFastestAndBestValueCanBeDifferentFares() {
+        val start = Place(GeoPoint(120.3, 30.4), "起点")
+        val end = Place(GeoPoint(120.4, 30.4), "终点")
+        val dock = Station("test", "还车点", "杭州", end.point, null, false, "", "", false)
+        fun trip(fare: Int, minutes: Int): Journey {
+            val walkingMinutes = minutes - if (fare > 0) 7 else 0
+            val walk =
+                JourneyLeg(
+                    start,
+                    end,
+                    TravelMode.Walk,
+                    RidePath(listOf(start.point, end.point), walkingMinutes * 75.0),
+                )
+            return Journey(start, end, dock, listOf(walk), fare)
+        }
+        val options = listOf(trip(0, 60), trip(4, 46), trip(8, 40), trip(9, 42))
+        assertEquals(0, sortedJourneys(options, RouteSort.Price).first().fare)
+        assertEquals(8, sortedJourneys(options, RouteSort.Time).first().fare)
+        assertEquals(4, sortedJourneys(options, RouteSort.Value).first().fare)
+    }
+
+    @Test
+    fun pinchKeepsThePointUnderTheMovingFingers() {
+        val size = androidx.compose.ui.unit.IntSize(720, 392)
+        val viewport = androidx.compose.ui.geometry.Size(720f, 392f)
+        val focus = androidx.compose.ui.geometry.Offset(540f, 74f)
+        val pan = androidx.compose.ui.geometry.Offset(13f, -9f)
+        val current = Camera(GeoPoint(120.24, 30.26), 30_000.0)
+        val ground = current.coordinate(focus, viewport)
+        for (zoom in listOf(1f, 1.65f, .7f, 1000f)) {
+            val next = current.move(focus, pan, zoom, size)
+            val after = next.offset(ground, viewport)
+            assertEquals((focus + pan).x.toDouble(), after.x.toDouble(), 0.02)
+            assertEquals((focus + pan).y.toDouble(), after.y.toDouble(), 0.02)
+        }
+    }
+}

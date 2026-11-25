@@ -60,6 +60,32 @@ private fun oneEdit(a: String, b: String): Boolean {
     }
 }
 
+/** Posting lists contain sorted, dense SQLite row ids. Rank by votes, then id for ties. */
+internal fun addFuzzyCandidates(ids: MutableSet<Int>, lists: List<IntArray>, minVotes: Int) {
+    val first = lists.mapNotNull { it.firstOrNull() }.minOrNull() ?: return
+    val last = lists.maxOf { it.lastOrNull() ?: first }
+    val counts = IntArray(last - first + 1)
+    val histogram = IntArray(lists.size + 1)
+    for (list in lists) for (id in list) {
+        val score = ++counts[id - first]
+        if (score > 1) histogram[score - 1]--
+        histogram[score]++
+    }
+    var quota = 2400
+    var threshold = lists.size
+    while (threshold > minVotes && histogram[threshold] < quota) {
+        quota -= histogram[threshold]
+        threshold--
+    }
+    for (i in counts.indices) {
+        val score = counts[i]
+        if (score == threshold && quota > 0) {
+            ids.add(first + i)
+            quota--
+        } else if (score > threshold) ids.add(first + i)
+    }
+}
+
 class CityMap private constructor(private val db: SQLiteDatabase) {
     private val columns =
         "p.id,p.source,p.name,p.city,p.category,p.address,p.lon,p.lat,p.priority,p.aliases,p.roman"
@@ -169,19 +195,11 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
                     val rest = lists.drop(1)
                     for (id in lists.first()) if (rest.all { it.binarySearch(id) >= 0 }) ids += id
                 } else {
-                    val votes = HashMap<Int, Int>()
                     val tokens =
                         if (term.length <= 3) term.map { it.toString() }.distinct() else grams
+                    val lists = tokens.map(::lookup)
                     val minVotes = (tokens.size - 3).coerceAtLeast(1)
-                    for (gram in tokens) for (id in lookup(gram)) votes[id] = (votes[id] ?: 0) + 1
-                    ids.addAll(
-                        votes.entries
-                            .asSequence()
-                            .filter { it.value >= minVotes }
-                            .sortedByDescending { it.value }
-                            .take(2400)
-                            .map { it.key }
-                    )
+                    addFuzzyCandidates(ids, lists, minVotes)
                 }
             }
             val cityCondition = if (regionName == null) "" else " AND p.city=?"
@@ -283,15 +301,14 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
     }
 
     fun geometry(b: GeoBounds, detail: Int, draw: (Int, ByteArray) -> Unit) {
-        fun tile(v: Double) = floor(v * 40).toInt().toString()
+        fun tile(v: Double) = floor(v * 40).toInt()
+        val columns = (tile(b.west)..tile(b.east)).joinToString(",")
         val geom = if (detail <= 2) "coalesce(f.coarse,f.geom)" else "f.geom"
         db.rawQuery(
-                "SELECT f.kind,$geom FROM features f WHERE f.rowid IN (SELECT id FROM tiles WHERE x BETWEEN ? AND ? AND y BETWEEN ? AND ? AND detail<=?) AND f.west<=? AND f.east>=? AND f.south<=? AND f.north>=?",
+                "SELECT f.kind,$geom FROM features f WHERE f.rowid IN (SELECT id FROM tiles WHERE x IN ($columns) AND y BETWEEN ? AND ? AND detail<=?) AND f.west<=? AND f.east>=? AND f.south<=? AND f.north>=?",
                 arrayOf(
-                    tile(b.west),
-                    tile(b.east),
-                    tile(b.south),
-                    tile(b.north),
+                    tile(b.south).toString(),
+                    tile(b.north).toString(),
                     detail.toString(),
                     b.east.toString(),
                     b.west.toString(),

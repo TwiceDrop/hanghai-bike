@@ -1,7 +1,6 @@
 package cn.hanghai.bike
 
 import android.content.res.AssetManager
-import java.util.PriorityQueue
 import kotlin.math.hypot
 
 const val METRES_PER_LON = 96_200.0
@@ -104,17 +103,7 @@ constructor(val points: List<GeoPoint>, val metres: Double, val straightLine: Bo
 
 class RoadNetwork
 private constructor(private val graph: IndexedGraph, internal val campuses: CampusAreas) {
-    private data class QueueItem(val node: Int, val score: Double, val cost: Double)
-
-    // Nodes are spatially sorted. Allocate search state only for the pages reached in this ride.
-    private class SearchPage {
-        val costs = DoubleArray(1024) { Double.POSITIVE_INFINITY }
-        val previous = IntArray(1024) { -1 }
-    }
-
     private fun point(id: Int) = graph.point(id)
-
-    private fun distance(a: Int, b: Int) = point(a).distanceTo(point(b))
 
     @JvmOverloads
     fun ride(
@@ -133,45 +122,39 @@ private constructor(private val graph: IndexedGraph, internal val campuses: Camp
         }
         if (starts.isEmpty() || finishes.isEmpty()) return null
 
-        val pages = arrayOfNulls<SearchPage>((graph.nodeCount + 1023) ushr 10)
-        fun page(node: Int): SearchPage {
-            val index = node ushr 10
-            return pages[index] ?: SearchPage().also { pages[index] = it }
-        }
-        val queue = PriorityQueue(compareBy(QueueItem::score))
+        val pages = SearchPages(graph.nodeCount)
+        val queue = SearchQueue()
         for (start in starts) {
             val cost = start.gap * 3.0
-            page(start.node).costs[start.node and 1023] = cost
-            queue.add(QueueItem(start.node, cost + point(start.node).distanceTo(destination), cost))
+            pages.set(start.node, cost, -1)
+            queue.add(start.node, cost, cost + graph.distance(start.node, destination))
         }
-
+        val finishNodes = finishes.keys.toIntArray()
+        val finishGaps = finishNodes.map { finishes.getValue(it) }.toDoubleArray()
         val weights = doubleArrayOf(1.0, 1.0, 1.10, 1.35, 1.48)
         var best = Double.POSITIVE_INFINITY
         var end = -1
         var visited = 0
-        while (queue.isNotEmpty()) {
+        while (queue.size > 0) {
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
-            val item = queue.remove()
-            if (item.score >= best) break
-            if (item.cost != page(item.node).costs[item.node and 1023]) continue
+            if (queue.score >= best) break
+            val node = queue.node
+            val current = queue.cost
+            queue.remove()
+            if (current != pages.cost(node)) continue
             if (++visited > maxVisited) return null
-            val finishGap = finishes[item.node]
-            if (finishGap != null && item.cost + finishGap * 3.0 < best) {
-                best = item.cost + finishGap * 3.0
-                end = item.node
+            val finish = finishNodes.indexOf(node)
+            if (finish >= 0 && current + finishGaps[finish] * 3.0 < best) {
+                best = current + finishGaps[finish] * 3.0
+                end = node
             }
-            for (edge in graph.edgeStart(item.node) until graph.edgeStart(item.node + 1)) {
+            for (edge in graph.edgeStart(node) until graph.edgeStart(node + 1)) {
                 val packed = graph.edge(edge)
                 val candidate = packed ushr 3
-                val cost = item.cost + distance(item.node, candidate) * weights[packed and 7]
-                val bucket = page(candidate)
-                val slot = candidate and 1023
-                if (cost < bucket.costs[slot]) {
-                    bucket.costs[slot] = cost
-                    bucket.previous[slot] = item.node
-                    queue.add(
-                        QueueItem(candidate, cost + point(candidate).distanceTo(destination), cost)
-                    )
+                val cost = current + graph.distance(node, candidate) * weights[packed and 7]
+                if (cost < pages.cost(candidate)) {
+                    pages.set(candidate, cost, node)
+                    queue.add(candidate, cost, cost + graph.distance(candidate, destination))
                 }
             }
         }
@@ -180,7 +163,7 @@ private constructor(private val graph: IndexedGraph, internal val campuses: Camp
         var node = end
         while (node != -1) {
             points.add(point(node))
-            node = page(node).previous[node and 1023]
+            node = pages.previous(node)
         }
         points.reverse()
         if (points.size >= 2) {

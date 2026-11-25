@@ -46,16 +46,23 @@ android {
     }
     buildTypes {
         getByName("debug") { signingConfig = distributionSigner }
-        getByName("release") { signingConfig = distributionSigner }
+        getByName("release") {
+            signingConfig = distributionSigner
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+        }
     }
+
+    androidResources { ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:<dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~:stations.json" }
 
     defaultConfig {
         applicationId = "cn.hanghai.bike"
         minSdk = 26
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 18
-        versionName = "0.5.12"
+        versionCode = 19
+        versionName = "0.5.13"
     }
 
     buildFeatures { compose = true }
@@ -70,6 +77,7 @@ kotlin {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     androidTestImplementation(platform("androidx.compose:compose-bom:2025.10.00"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

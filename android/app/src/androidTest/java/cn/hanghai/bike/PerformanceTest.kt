@@ -109,6 +109,7 @@ class PerformanceTest {
                 "test-device" in text && text.indexOf("mark-2") in 1 until text.indexOf("mark-3")
             )
         } finally {
+            data.close()
             dir.deleteRecursively()
         }
     }

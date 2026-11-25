@@ -173,10 +173,20 @@ internal class ImportedShops(context: Context) {
     private val prefs = context.getSharedPreferences("imported_places", Context.MODE_PRIVATE)
 
     fun all(): List<Place> {
-        val rows = org.json.JSONArray(prefs.getString("places", "[]"))
-        return List(rows.length()) {
-            val item = rows.getJSONArray(it)
-            Place(GeoPoint(item.getDouble(1), item.getDouble(2)), item.getString(0))
+        val rows =
+            try {
+                org.json.JSONArray(prefs.getString("places", "[]"))
+            } catch (_: org.json.JSONException) {
+                return emptyList()
+            }
+        return buildList {
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONArray(i) ?: continue
+                val name = (row.opt(0) as? String)?.takeIf { it.isNotBlank() } ?: continue
+                val lon = row.optDouble(1)
+                val lat = row.optDouble(2)
+                if (lon in -180.0..180.0 && lat in -90.0..90.0) add(Place(GeoPoint(lon, lat), name))
+            }
         }
     }
 

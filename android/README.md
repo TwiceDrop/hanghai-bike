@@ -38,7 +38,7 @@ Android 8.0 及以上可离线浏览杭州、海宁，搜索地点，规划公�
 
 点「规划路线」后会展开方案表，在表格点一行查看该方案的地图和分段行程。每一段的「打开高德步行」或「打开高德骑行」会将该段起终点交给高德。
 
-全览使用预先绘制的离线底图和分级聚合站点，街道矢量细节在放大后按需读取，首次算路时加载路网。地图交接传递本地 WGS84 站点并由高德进行坐标转换，并将 Intent 限定为高德地图安卓包。[高德路线规划接口](https://lbs.amap.com/api/amap-mobile/guide/android/route)
+全览使用预先绘制的离线底图和分级聚合站点，放大后在后台绘制街道底图，拖动和缩放时复用底图。首页就绪后会在后台准备离线路网文件。选好起终点后，点「规划路线」、展开方案表或选择排序时开始算路。地图交接传递本地 WGS84 站点并由高德进行坐标转换，并将 Intent 限定为高德地图安卓包。[高德路线规划接口](https://lbs.amap.com/api/amap-mobile/guide/android/route)
 
 应用向 Android 请求当前分辨率下的高刷新率，包括兼容设备的 120 Hz 模式，实际刷新率由设备与系统设置决定。
 
@@ -61,6 +61,10 @@ CSV 每秒汇总首页窗口已绘制的帧。先找到「手动标记卡顿」�
 站点来源为 [杭州市公共数据平台](https://data.hangzhou.gov.cn/dop/tpl/dataOpen/dataDetail.html?source_id=84327&source_type=DATA&source_type_str=A) 与 [浙江数据开放平台海宁目录](https://data.zjzwfw.gov.cn/dopServer/#/dataCatalogDetail?id=lrT40gzBxnRPYbUfRAa90g%3D%3D)。
 
 地图与路网使用 [Geofabrik 2026-11-01 浙江切片](https://download.geofabrik.de/asia/china/zhejiang/zhejiang-261101.osm.pbf)。数据 © OpenStreetMap contributors，按 [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) 提供。派生数据库位于 `app/src/main/assets/`，包括 `cities.sqlite.gz`、`network.bin.gz` 和 `streets.walkmap.gz`，按同一 ODbL 许可提供。[OpenStreetMap 版权](https://www.openstreetmap.org/copyright)
+
+## 本地回归测试
+
+在 `android/` 下运行 `./gradlew :app:testDebugUnitTest`，可在 JVM 验证双指缩放焦点、导入坐标转换、搜索候选排序、票档排序和算路队列。此任务无需连接手机。
 
 ## 安装包签名
 

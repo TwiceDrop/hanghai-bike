@@ -1,13 +1,22 @@
 package cn.hanghai.bike
 
+import android.graphics.Bitmap
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.pow
@@ -26,7 +35,7 @@ internal data class LayerKey(val centre: GeoPoint, val bounds: GeoBounds, val de
             val detail =
                 when {
                     width > 5000 -> 2
-                    width > 1200 -> 3
+                    width > 800 -> 3
                     else -> 4
                 }
             return LayerKey(p, GeoBounds(p.lon - w, p.lat - h, p.lon + w, p.lat + h), detail)
@@ -72,7 +81,34 @@ internal class MapLayer(val key: LayerKey, val paths: Array<Path>, val labels: L
         }
     }
 
-    fun render(scope: DrawScope, centreOnScreen: Offset, pixelsPerMetre: Float, dark: Boolean) =
+    fun raster(viewWidth: Int, density: Density, dark: Boolean): StreetRaster {
+        val metres = (key.bounds.east - key.bounds.west) * METRES_PER_LON
+        val height = (key.bounds.north - key.bounds.south) * METRES_PER_LAT
+        // The key spans three bucket widths. Limit the texture even on tablets and foldables.
+        val scale = minOf(viewWidth * 2.2 / metres, 2048.0 / maxOf(metres, height))
+        val w = ceil(metres * scale).toInt().coerceIn(1, 2048)
+        val h = ceil(height * scale).toInt().coerceIn(1, 2048)
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val image = bitmap.asImageBitmap()
+        CanvasDrawScope().draw(
+            density,
+            LayoutDirection.Ltr,
+            Canvas(image),
+            Size(w.toFloat(), h.toFloat()),
+        ) {
+            drawRect(if (dark) Color(0xFF202B26) else Color(0xFFE9EFE4))
+            render(this, center, scale.toFloat(), dark)
+        }
+        bitmap.prepareToDraw()
+        return StreetRaster(key, labels, image, scale.toFloat())
+    }
+
+    private fun render(
+        scope: DrawScope,
+        centreOnScreen: Offset,
+        pixelsPerMetre: Float,
+        dark: Boolean,
+    ) =
         with(scope) {
             fun ink(day: Long, night: Long) = Color(if (dark) night else day)
             withTransform({
@@ -102,3 +138,10 @@ internal class MapLayer(val key: LayerKey, val paths: Array<Path>, val labels: L
             }
         }
 }
+
+internal class StreetRaster(
+    val key: LayerKey,
+    val labels: List<MapPlace>,
+    val image: ImageBitmap,
+    val pixelsPerMetre: Float,
+)

@@ -141,7 +141,9 @@ private class BikeData(private val context: android.content.Context) {
     }
 
     companion object {
-        private var loaded: BikeData? = null
+        @Volatile
+        var loaded: BikeData? = null
+            private set
 
         @Synchronized
         fun load(context: android.content.Context): BikeData =
@@ -214,7 +216,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light) {
                 val app by
-                    produceState<AppData>(AppData.Loading, assets) {
+                    produceState<AppData>(
+                        BikeData.loaded?.let { AppData.Ready(it) } ?: AppData.Loading,
+                        assets,
+                    ) {
                         value =
                             withContext(Dispatchers.IO) {
                                 try {
@@ -288,6 +293,17 @@ internal val PlaceSaver =
 private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     var selectedOrigin by rememberSaveable(stateSaver = PlaceSaver) { mutableStateOf<Place?>(null) }
     var destination by rememberSaveable(stateSaver = PlaceSaver) { mutableStateOf<Place?>(null) }
+    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    LaunchedEffect(data) {
+        try {
+            kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+                cachedAsset(context = appContext, name = "network.bin")
+                cachedAsset(context = appContext, name = "streets.walkmap")
+            }
+        } catch (e: java.io.IOException) {
+            android.util.Log.w("HangHaiBike", "Could not prepare route data in advance", e)
+        }
+    }
     val location = rememberHomeLocation()
     val origin = selectedOrigin ?: location?.let { Place(it, "当前位置") }
     val ready = origin != null && destination != null
@@ -386,7 +402,8 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         if (loadError != null || amount in failedFares) retry++
     }
 
-    LaunchedEffect(origin, destination, rentalTiming, retry) {
+    LaunchedEffect(requested, origin, destination, rentalTiming, retry) {
+        if (!requested) return@LaunchedEffect
         val start = origin ?: return@LaunchedEffect
         val end = destination ?: return@LaunchedEffect
         loadError = null
@@ -505,9 +522,16 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                         sort = sort,
                         expanded = comparisonExpanded,
                         selectedFare = plan?.fare,
-                        pending = loadError == null && plans.size + failedFares.size < prices.size,
-                        onToggle = { comparisonExpanded = !comparisonExpanded },
+                        pending =
+                            requested &&
+                                loadError == null &&
+                                plans.size + failedFares.size < prices.size,
+                        onToggle = {
+                            comparisonExpanded = !comparisonExpanded
+                            if (comparisonExpanded && !requested) selectFare(0)
+                        },
                         onSort = {
+                            if (!requested) selectFare(0)
                             sort = it
                             comparisonExpanded = true
                         },

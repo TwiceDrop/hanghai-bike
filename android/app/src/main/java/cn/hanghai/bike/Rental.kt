@@ -25,7 +25,16 @@ internal fun RidePath.needsRenewal(timing: RentalTiming) = planningMetres() > ti
 
 /** Split on the actual route. Both directions of the side trip must be rideable. */
 internal class RentalStops(catalog: Catalog, private val bikes: Planner) {
-    private val byCity = catalog.stations.filter(bikes::outdoor).groupBy(Station::city)
+    private fun cellX(p: GeoPoint) = kotlin.math.floor(p.lon * METRES_PER_LON / 1250).toInt()
+
+    private fun cellY(p: GeoPoint) = kotlin.math.floor(p.lat * METRES_PER_LAT / 1250).toInt()
+
+    private fun cell(x: Int, y: Int) = (x.toLong() shl 32) or (y.toLong() and 0xffffffffL)
+
+    private val byCity =
+        catalog.stations.filter(bikes::outdoor).groupBy(Station::city).mapValues { (_, stations) ->
+            stations.groupBy { cell(cellX(it.point), cellY(it.point)) }
+        }
 
     private data class Candidate(val station: Station, val index: Int, val cost: Double)
 
@@ -74,7 +83,10 @@ internal class RentalStops(catalog: Catalog, private val bikes: Planner) {
         fun sample(point: GeoPoint, at: Double, index: Int) {
             if (at < earliest || at > limit || at - lastSample < 320) return
             lastSample = at
-            for (s in stations) {
+            val cx = cellX(point)
+            val cy = cellY(point)
+            for (x in cx - 1..cx + 1) for (y in cy - 1..cy + 1) for (s in
+                stations[cell(x, y)].orEmpty()) {
                 val gap = s.point.distanceTo(point)
                 if (gap <= 1250 && s.id !in used && at + gap <= limit)
                     candidates.add(Candidate(s, index, gap * 3 + abs(timing.targetMetres - at)))

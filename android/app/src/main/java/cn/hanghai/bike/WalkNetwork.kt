@@ -1,53 +1,61 @@
 package cn.hanghai.bike
 
 import java.nio.ByteBuffer
-import java.util.PriorityQueue
 
 class WalkNetwork(data: ByteBuffer) {
     private val graph = IndexedGraph(data, 0x48574b31)
 
-    private data class Visit(val node: Int, val distance: Double, val score: Double)
+    internal fun anchor(p: GeoPoint) = graph.nearest(p, 120.0, 1).firstOrNull()?.node ?: -1
 
     @JvmOverloads
     fun path(from: GeoPoint, to: GeoPoint, maxMetres: Double = 5000.0): RidePath? {
         if (from == to) return RidePath(listOf(from), 0.0)
         if (from.distanceTo(to) > maxMetres) return null
-        val start = graph.nearest(from, 120.0, 1).firstOrNull()?.node ?: return null
-        val end = graph.nearest(to, 120.0, 1).firstOrNull()?.node ?: return null
+        return path(from, to, maxMetres, anchor(from), anchor(to))
+    }
+
+    internal fun path(
+        from: GeoPoint,
+        to: GeoPoint,
+        maxMetres: Double,
+        start: Int,
+        end: Int,
+    ): RidePath? {
+        if (from == to) return RidePath(listOf(from), 0.0)
+        if (start < 0 || end < 0 || from.distanceTo(to) > maxMetres) return null
         val endPoint = graph.point(end)
-        val costs = hashMapOf(start to 0.0)
-        val previous = HashMap<Int, Int>()
-        val queue = PriorityQueue(compareBy(Visit::score))
-        queue.add(Visit(start, 0.0, graph.point(start).distanceTo(endPoint)))
-        while (queue.isNotEmpty()) {
+        val pages = SearchPages(graph.nodeCount)
+        pages.set(start, 0.0, -1)
+        val queue = SearchQueue()
+        queue.add(start, 0.0, graph.distance(start, endPoint))
+        while (queue.size > 0) {
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
-            val visit = queue.remove()
-            if (visit.distance != costs[visit.node]) continue
-            if (visit.node == end) {
+            val node = queue.node
+            val distance = queue.cost
+            queue.remove()
+            if (distance != pages.cost(node)) continue
+            if (node == end) {
                 val path = mutableListOf(to, endPoint)
                 var id = end
                 while (id != start) {
-                    id = previous.getValue(id)
+                    id = pages.previous(id)
                     path.add(graph.point(id))
                 }
                 path.add(from)
                 path.reverse()
                 return RidePath(
                     path,
-                    from.distanceTo(graph.point(start)) + visit.distance + endPoint.distanceTo(to),
+                    from.distanceTo(graph.point(start)) + distance + endPoint.distanceTo(to),
                 )
             }
-            val p = graph.point(visit.node)
-            for (i in graph.edgeStart(visit.node) until graph.edgeStart(visit.node + 1)) {
+            for (i in graph.edgeStart(node) until graph.edgeStart(node + 1)) {
                 val next = graph.edge(i)
-                val q = graph.point(next)
-                val cost = visit.distance + p.distanceTo(q)
-                val score = cost + q.distanceTo(endPoint)
+                val cost = distance + graph.distance(node, next)
+                val score = cost + graph.distance(next, endPoint)
                 // Only search local access walks. Large detours are unsuitable station connections.
-                if (score <= maxMetres && cost < (costs[next] ?: Double.POSITIVE_INFINITY)) {
-                    costs[next] = cost
-                    previous[next] = visit.node
-                    queue.add(Visit(next, cost, score))
+                if (score <= maxMetres && cost < pages.cost(next)) {
+                    pages.set(next, cost, node)
+                    queue.add(next, cost, score)
                 }
             }
         }

@@ -83,10 +83,17 @@ internal class WorkTimeline {
             if (work != null && start < right && end > left)
                 spent[work.ordinal] += minOf(end, right) - maxOf(start, left)
         }
+        // Copy once per reporting interval. UI draw hooks never wait for the history scan.
+        val finished: Array<HomeWork?>
+        val left: LongArray
+        val right: LongArray
         synchronized(this) {
-            for (i in done.indices) count(done[i], from[i], until[i])
+            finished = done.copyOf()
+            left = from.copyOf()
+            right = until.copyOf()
             for (i in active.indices) count(active[i], starts[i], end)
         }
+        for (i in finished.indices) count(finished[i], left[i], right[i])
         return HomeWork.entries
             .filter { spent[it.ordinal] > 0 }
             .joinToString(" | ") { "${it.label} ${ms(spent[it.ordinal])}ms" }

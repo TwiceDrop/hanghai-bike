@@ -162,22 +162,6 @@ class OfflineJourneyTest {
     }
 
     @Test
-    fun pinchKeepsThePointUnderTheMovingFingers() {
-        val size = androidx.compose.ui.unit.IntSize(720, 392)
-        val viewport = androidx.compose.ui.geometry.Size(720f, 392f)
-        val focus = androidx.compose.ui.geometry.Offset(540f, 74f)
-        val pan = androidx.compose.ui.geometry.Offset(13f, -9f)
-        val current = Camera(GeoPoint(120.24, 30.26), 30_000.0)
-        val ground = current.coordinate(focus, viewport)
-        for (zoom in listOf(1f, 1.65f, .7f, 1000f)) {
-            val next = current.move(focus, pan, zoom, size)
-            val after = next.offset(ground, viewport)
-            assertEquals((focus + pan).x.toDouble(), after.x.toDouble(), 0.02)
-            assertEquals((focus + pan).y.toDouble(), after.y.toDouble(), 0.02)
-        }
-    }
-
-    @Test
     fun remoteDestinationStillHasAnActiveReturnStation() {
         val catalog = Catalog.load(context.assets)
         val planner =

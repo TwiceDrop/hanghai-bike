@@ -121,10 +121,16 @@ internal class CampusAreas(assets: AssetManager) {
     fun blocks(from: GeoPoint, to: GeoPoint): Boolean {
         val a = Point(from)
         val b = Point(to)
-        val candidates =
-            if (a.x / CELL == b.x / CELL && a.y / CELL == b.y / CELL)
-                cells[key(a.x / CELL, a.y / CELL)].orEmpty()
-            else areas
-        return candidates.any { it.blocks(a, b) }
+        val west = min(a.x, b.x) / CELL
+        val east = max(a.x, b.x) / CELL
+        val south = min(a.y, b.y) / CELL
+        val north = max(a.y, b.y) / CELL
+        // A long estimated ride can cover more grid cells than there are polygons.
+        if ((east - west + 1).toLong() * (north - south + 1) > areas.size)
+            return areas.any { it.blocks(a, b) }
+        for (x in west..east) for (y in south..north) {
+            if (cells[key(x, y)].orEmpty().any { it.blocks(a, b) }) return true
+        }
+        return false
     }
 }

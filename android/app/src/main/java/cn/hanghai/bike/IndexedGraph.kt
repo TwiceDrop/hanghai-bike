@@ -22,6 +22,16 @@ internal class IndexedGraph(private val data: ByteBuffer, magic: Int) {
     fun point(id: Int) =
         GeoPoint(data.getInt(nodes + id * 12) / 1e6, data.getInt(nodes + id * 12 + 4) / 1e6)
 
+    private fun lon(id: Int) = data.getInt(nodes + id * 12) / 1e6
+
+    private fun lat(id: Int) = data.getInt(nodes + id * 12 + 4) / 1e6
+
+    fun distance(a: Int, b: Int) =
+        kotlin.math.hypot((lon(a) - lon(b)) * METRES_PER_LON, (lat(a) - lat(b)) * METRES_PER_LAT)
+
+    fun distance(a: Int, b: GeoPoint) =
+        kotlin.math.hypot((lon(a) - b.lon) * METRES_PER_LON, (lat(a) - b.lat) * METRES_PER_LAT)
+
     fun edgeStart(id: Int) = data.getInt(nodes + id * 12 + 8)
 
     fun edge(i: Int) = data.getInt(edges + i * 4)
@@ -49,7 +59,7 @@ internal class IndexedGraph(private val data: ByteBuffer, magic: Int) {
             if (low == tileCount || data.getInt(offset) != key) continue
             val first = data.getInt(offset + 4)
             for (id in first until first + data.getInt(offset + 8)) {
-                val gap = point(id).distanceTo(p)
+                val gap = distance(id, p)
                 if (gap <= radius) hits.add(Candidate(id, gap))
             }
         }

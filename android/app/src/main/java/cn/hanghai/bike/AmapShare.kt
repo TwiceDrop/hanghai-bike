@@ -188,8 +188,26 @@ private fun readPage(uri: Uri): SharePage {
             return SharePage(redirect = connection.getHeaderField("Location"))
         if (connection.responseCode == 404 || connection.responseCode == 410) return SharePage()
         if (connection.responseCode != 200) throw IOException("HTTP ${connection.responseCode}")
+        val charsetName =
+            connection.contentType
+                .orEmpty()
+                .split(';')
+                .drop(1)
+                .map { it.trim().split('=', limit = 2) }
+                .firstOrNull { it.size == 2 && it[0].trim().equals("charset", ignoreCase = true) }
+                ?.get(1)
+                ?.trim()
+                ?.trim('"')
+        val encoding =
+            charsetName?.let {
+                try {
+                    charset(it)
+                } catch (_: IllegalArgumentException) {
+                    null
+                }
+            } ?: Charsets.UTF_8
         val body =
-            connection.inputStream.bufferedReader().use { reader ->
+            connection.inputStream.bufferedReader(encoding).use { reader ->
                 val buffer = CharArray(4096)
                 buildString {
                     while (length < 512_000) {

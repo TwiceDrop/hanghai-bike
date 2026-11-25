@@ -51,7 +51,7 @@ internal class RailNetwork(assets: AssetManager) {
             }
     }
 
-    fun fare(from: Int, to: Int) = fares[from * stations.size + to].toInt()
+    fun fare(from: Int, to: Int) = fares[from * stations.size + to].toInt() and 0xff
 
     private data class Tree(val cost: IntArray, val parent: IntArray, val best: IntArray)
 
@@ -126,15 +126,21 @@ internal class RailNetwork(assets: AssetManager) {
         val entry = stations.map { access(origin, it) }
         val exit = stations.map { access(destination, it) }
         val byPrice = mutableMapOf<Int, MutableList<Option>>()
+        // A non-negative train time cannot beat an existing pair below this access bound.
         for (from in stations.indices) {
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
-            val tree = tree(from)
+            var routes: Tree? = null
             for (to in stations.indices) {
                 val price = fare(from, to)
                 if (price !in prices || price == 0) continue
+                val bound = entry[from] + exit[to] + 420
+                val earlier = byPrice[price]
+                if (earlier != null && earlier.size == 2 && bound >= earlier.last().seconds)
+                    continue
+                val tree = routes ?: tree(from).also { routes = it }
                 val rail = tree.cost[tree.best[to]]
                 if (rail == Int.MAX_VALUE) continue
-                val seconds = entry[from] + exit[to] + rail + 420
+                val seconds = bound + rail
                 val best = byPrice.getOrPut(price) { mutableListOf() }
                 if (best.size == 2 && seconds >= best.last().seconds) continue
                 best.add(Option(from, to, price, seconds))

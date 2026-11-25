@@ -51,6 +51,13 @@ internal class PerformanceFiles(val dir: File, private val limit: Long = 2L * 10
     private val previous = File(dir, "previous.csv")
     private val device = File(dir, "device.csv")
 
+    private var writer: java.io.BufferedWriter? = null
+
+    fun close() {
+        writer?.close()
+        writer = null
+    }
+
     fun open(description: String) {
         if (!dir.mkdirs() && !dir.isDirectory) throw IOException("无法创建采集目录")
         device.writeText(csv(mapOf("类型" to "设备", "距开始ms" to 0, "说明" to description)) + "\n")
@@ -58,10 +65,15 @@ internal class PerformanceFiles(val dir: File, private val limit: Long = 2L * 10
 
     fun row(values: Map<String, Any?>) {
         if (current.length() >= limit) {
+            close()
             if (previous.exists() && !previous.delete()) throw IOException("无法整理旧记录")
             if (!current.renameTo(previous)) throw IOException("无法轮换采集文件")
         }
-        current.appendText(csv(values) + "\n")
+        val out =
+            writer ?: java.io.FileOutputStream(current, true).bufferedWriter().also { writer = it }
+        out.write(csv(values))
+        out.newLine()
+        out.flush()
     }
 
     fun export(output: OutputStream) {
@@ -324,6 +336,11 @@ internal object HomePerformance {
         fun close() {
             worker.post {
                 worker.removeCallbacks(tick)
+                try {
+                    files.close()
+                } catch (e: IOException) {
+                    main.post { status = "采集文件写入失败：" + e.message.orEmpty() }
+                }
                 main.post { finishing = false }
                 thread.quitSafely()
             }
@@ -334,8 +351,11 @@ internal object HomePerformance {
             val now = System.nanoTime()
             val overlap = if (s.count > 0) timeline.overlap(s.at, s.at + s.worst) else ""
             val stage =
-                if (s.count > 0) frameStages.keys.elementAt(s.stages.indices.maxBy { s.stages[it] })
-                else ""
+                s.stages.indices
+                    .filter { s.stages[it] >= 0 }
+                    .maxByOrNull { s.stages[it] }
+                    ?.let { frameStages.keys.elementAt(it) }
+                    .orEmpty()
             val runtime = Runtime.getRuntime()
             val values =
                 mutableMapOf<String, Any?>(
@@ -380,7 +400,8 @@ internal object HomePerformance {
             if (s.worst > longest) {
                 longest = s.worst
                 worstDescription =
-                    "最慢帧在第 ${elapsed(s.at)/1000} 秒，${ms(s.worst)} ms（预算 ${ms(s.budget)} ms）。最长阶段为$stage。" +
+                    "最慢帧在第 ${elapsed(s.at)/1000} 秒，${ms(s.worst)} ms（预算 ${ms(s.budget)} ms）。" +
+                        (if (stage.isEmpty()) "" else "最长阶段为$stage。") +
                         if (overlap.isEmpty()) "" else "同期操作：$overlap。"
             }
             val message = "累计 $total 帧，$slow 帧超预算。$worstDescription"
