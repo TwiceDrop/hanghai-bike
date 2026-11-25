@@ -14,6 +14,89 @@ import org.junit.Test
 
 class PlannerCoreTest {
     @Test
+    fun returnReminderUsesTheRentalLimitAndNeverFiresAtStart() {
+        val start = 12_000L
+        val timer = RideTimerSnapshot(start, 50_000L, 55, targetStation = "南大街南")
+        for ((limit, after) in listOf(55 to 50, 15 to 10, 6 to 1, 5 to 1, 1 to 1)) {
+            val rental = timer.copy(limitMinutes = limit)
+            val due = start + after * 60_000L
+            assertEquals(after * 60_000L, rental.remindAfterMs)
+            assertFalse(rental.reminderDue(due - 1))
+            assertTrue(rental.reminderDue(due))
+            assertEquals((limit - after) * 60_000L, rental.remainingLimitMs(due))
+        }
+        assertEquals(53 * 60_000L, timer.copy(warnBeforeMinutes = 2).remindAfterMs)
+    }
+
+    @Test
+    fun staleEarlyAndAlreadyDeliveredAlarmsCannotNotifyTheCurrentRental() {
+        val timer = RideTimerSnapshot(120_000L, 900_000L, 15)
+        val due = timer.startedElapsedMs + timer.remindAfterMs
+        assertFalse(timer.acceptsAlarm(10_000L, due))
+        assertFalse(timer.acceptsAlarm(timer.startedElapsedMs, due - 1))
+        assertTrue(timer.acceptsAlarm(timer.startedElapsedMs, due))
+        assertFalse(timer.copy(notified = true).acceptsAlarm(timer.startedElapsedMs, due + 1))
+    }
+
+    @Test
+    fun rentalCountdownFormatsRemainingAndOverdueDurations() {
+        val timer = RideTimerSnapshot(12_000L, 50_000L, 55)
+        val limit = timer.startedElapsedMs + 55 * 60_000L
+        assertEquals("49:18", formatTimerDuration(timer.remainingLimitMs(limit - 2_958_000L)))
+        assertEquals("00:01", formatTimerDuration(timer.remainingLimitMs(limit - 1)))
+        assertEquals("00:00", formatTimerDuration(timer.remainingLimitMs(limit)))
+        assertEquals("已超时 01:25", formatTimerDuration(timer.remainingLimitMs(limit + 85_000L)))
+    }
+
+    @Test
+    fun rentalClockAcceptsSleepButExpiresOnRebootOrWallClockJumps() {
+        val timer = RideTimerSnapshot(100_000L, 1_000_000L, 55)
+        assertTrue(timer.isValidForClock(100_000L, 1_000_000L))
+        assertTrue(timer.isValidForClock(3_700_000L, 4_600_000L))
+        assertTrue(timer.isValidForClock(101_000L, 1_002_000L))
+        assertFalse(timer.isValidForClock(99_999L, 1_000_000L))
+        assertFalse(timer.isValidForClock(101_000L, 1_601_000L))
+        assertFalse(timer.isValidForClock(101_000L, 401_000L))
+    }
+
+    @Test
+    fun relayAdvancesPastCompletedLegsAndWrapsToOutstandingOnes() {
+        val start = RelayProgress()
+        assertNull(start.activeLeg)
+        assertNull(relayFocus(0, null, emptySet()))
+        assertEquals(0, relayFocus(4, null, emptySet()))
+        assertEquals(0, relayFocus(4, 99, emptySet()))
+        assertEquals(2, relayFocus(4, 2, emptySet()))
+        val outOfOrder = start.complete(1, 4)
+        assertEquals(2, outOfOrder.activeLeg)
+        val first = outOfOrder.complete(0, 4)
+        assertEquals(2, first.activeLeg)
+        val last = first.complete(3, 4)
+        assertEquals(2, last.activeLeg)
+        val done = last.complete(2, 4)
+        assertEquals(setOf(0, 1, 2, 3), done.completedLegs)
+        assertNull(done.activeLeg)
+        assertNull(relayFocus(4, 1, done.completedLegs))
+        assertEquals(done, done.complete(4, 4))
+    }
+
+    @Test
+    fun reborrowingPicksTheFollowingRideDestinationAcrossOtherModes() {
+        val station = Place(GeoPoint(120.3, 30.4), "甲站")
+        val ride =
+            JourneyLeg(station, station, TravelMode.Ride, RidePath(listOf(station.point), 0.0))
+        val legs =
+            listOf(
+                ride,
+                ride.copy(mode = TravelMode.Transfer),
+                ride.copy(to = station.copy(name = "乙站")),
+            )
+        assertEquals("乙站", RelayProgress(0).nextRentalTarget(legs, "甲站"))
+        assertEquals("乙站", RelayProgress(2).nextRentalTarget(legs, "甲站"))
+        assertEquals("甲站", RelayProgress().nextRentalTarget(emptyList(), "甲站"))
+    }
+
+    @Test
     fun stationDetailsDistinguishVerifiedSamplesAndEstimatedWalks() {
         val station =
             Station("test", "站点", "杭州", GeoPoint(120.3, 30.4), "007", false, "", "", false)

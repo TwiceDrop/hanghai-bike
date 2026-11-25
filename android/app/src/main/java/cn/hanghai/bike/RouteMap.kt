@@ -160,6 +160,7 @@ internal fun RouteMap(
     picking: String? = null,
     location: GeoPoint? = null,
     avoidedStations: Set<String> = emptySet(),
+    highlightedLeg: Int? = null,
 ) {
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
     val routeBounds =
@@ -172,6 +173,9 @@ internal fun RouteMap(
         }
     var camera by remember { mutableStateOf(Camera.fit(stations.bounds, viewSize)) }
     val lines = remember(route) { route?.legs.orEmpty().map(::ProjectedLeg) }
+    val focus = highlightedLeg?.takeIf { it in lines.indices }
+    // Draw the focused leg last where a route doubles back over the same road.
+    val lineOrder = remember(lines, focus) { lines.indices.sortedBy { it == focus }.toIntArray() }
     val pick by rememberUpdatedState(onPick)
     val selectStation by rememberUpdatedState(onStation)
     var coincident by remember { mutableStateOf(emptyList<Station>()) }
@@ -560,7 +564,9 @@ internal fun RouteMap(
                     measureHome(HomeWork.RouteDraw) {
                         val scale = (size.width / camera.widthMetres).toFloat()
                         styles.update(1.dp.toPx() / scale, touching)
-                        for (line in lines) {
+                        for (index in lineOrder) {
+                            val line = lines[index]
+                            val alpha = if (focus == null || index == focus) 1f else .28f
                             val leg = line.leg
                             val displayPath =
                                 if (camera.widthMetres >= 18_000) line.regionalPath else line.path
@@ -571,13 +577,14 @@ internal fun RouteMap(
                                 translate(centre.x, centre.y)
                                 scale(scale, scale, Offset.Zero)
                             }) {
-                                if (!walking && !leg.path.straightLine)
+                                if (alpha == 1f && !walking && !leg.path.straightLine)
                                     drawPath(displayPath, Color.White, style = styles.outline)
                                 drawPath(
                                     displayPath,
                                     if (walking) TransferOrange
                                     else if (leg.mode == TravelMode.Rail) Color(0xFF4867AD)
                                     else rideColor(leg.city),
+                                    alpha = alpha,
                                     style =
                                         if (walking) styles.walk
                                         else if (leg.path.straightLine) styles.estimate
@@ -591,9 +598,10 @@ internal fun RouteMap(
                                     TransferOrange,
                                     "借",
                                     10f,
+                                    alpha,
                                 )
                             if (leg.mode == TravelMode.Transfer)
-                                drawPin(pinPaint, centre, TransferOrange, "换", 10f)
+                                drawPin(pinPaint, centre, TransferOrange, "换", 10f, alpha)
                         }
                     }
                 if (route != null || picking != null) {
@@ -758,15 +766,17 @@ private fun DrawScope.drawPin(
     tint: Color,
     label: String,
     radius: Float,
+    alpha: Float = 1f,
 ) {
     if (point.x !in -30f..size.width + 30f || point.y !in -30f..size.height + 30f) return
     drawCircle(
-        Color(0xFF21392D).copy(alpha = 0.18f),
+        Color(0xFF21392D).copy(alpha = 0.18f * alpha),
         (radius + 1.7f).dp.toPx(),
         point + Offset(0f, 2.dp.toPx()),
     )
-    drawCircle(Color.White, (radius + 1.65f).dp.toPx(), point)
-    drawCircle(tint, radius.dp.toPx(), point)
+    drawCircle(Color.White, (radius + 1.65f).dp.toPx(), point, alpha = alpha)
+    drawCircle(tint, radius.dp.toPx(), point, alpha = alpha)
+    paint.alpha = (255 * alpha).toInt()
     paint.textSize = (radius * 0.91f).dp.toPx()
     drawContext.canvas.nativeCanvas.drawText(
         label,
