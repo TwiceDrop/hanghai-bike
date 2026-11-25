@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.util.Locale
+import kotlin.math.ceil
 
 @Composable
 internal fun RouteCard(plan: Journey, openNavigation: (JourneyLeg) -> Unit) {
@@ -86,10 +87,12 @@ internal fun RouteCard(plan: Journey, openNavigation: (JourneyLeg) -> Unit) {
                             style = MaterialTheme.typography.bodySmall,
                         )
                         if (leg.mode == TravelMode.Ride) {
-                            if (!leg.path.straightLine)
-                                Text(
-                                    "预计骑行 ${kotlin.math.ceil(leg.path.metres / BIKE_METRES_PER_MINUTE).toInt()} 分钟"
-                                )
+                            if (!leg.path.straightLine) {
+                                val minutes =
+                                    ceil(leg.path.metres / plan.rentalTiming.pace.metresPerMinute)
+                                        .toInt()
+                                Text("预计骑行 $minutes 分钟")
+                            }
                             if (leg.renewAfter) Text("在此先完成还车，再借车开始下一段。")
                             if (leg.path.needsRenewal(plan.rentalTiming))
                                 Text(

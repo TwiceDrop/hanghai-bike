@@ -113,7 +113,8 @@ private constructor(private val graph: IndexedGraph, internal val campuses: Camp
         destination: GeoPoint,
         maxVisited: Int = Int.MAX_VALUE,
         arrivalRoad: GeoPoint? = null,
-    ): RidePath? = ride(origin, destination, maxVisited, arrivalRoad, null)
+        weights: DoubleArray = DEFAULT_WEIGHTS,
+    ): RidePath? = ride(origin, destination, maxVisited, arrivalRoad, null, weights)
 
     internal fun ride(
         origin: GeoPoint,
@@ -121,7 +122,10 @@ private constructor(private val graph: IndexedGraph, internal val campuses: Camp
         maxVisited: Int,
         arrivalRoad: GeoPoint?,
         reuse: SearchWorkspace?,
+        weights: DoubleArray = DEFAULT_WEIGHTS,
     ): RidePath? {
+        // The straight-line A* heuristic is a lower bound for every road class.
+        require(weights.size == DEFAULT_WEIGHTS.size && weights.all { it.isFinite() && it >= 1.0 })
         fun candidates(p: GeoPoint) = graph.nearest(p, 260.0, 5) { !campuses.blocks(p, it) }
         val starts = candidates(origin)
         val finishes = candidates(destination).associate { it.node to it.gap }.toMutableMap()
@@ -143,7 +147,6 @@ private constructor(private val graph: IndexedGraph, internal val campuses: Camp
         }
         val finishNodes = finishes.keys.toIntArray()
         val finishGaps = finishNodes.map { finishes.getValue(it) }.toDoubleArray()
-        val weights = doubleArrayOf(1.0, 1.0, 1.10, 1.35, 1.48)
         var best = Double.POSITIVE_INFINITY
         var end = -1
         var visited = 0
@@ -214,6 +217,8 @@ private constructor(private val graph: IndexedGraph, internal val campuses: Camp
     }
 
     companion object {
+        private val DEFAULT_WEIGHTS = RideStyle.Standard.weights
+
         fun load(context: android.content.Context) =
             RoadNetwork(
                 IndexedGraph(IndexedGraph.map(context, "network.bin"), 0x48424332),
@@ -245,7 +250,7 @@ data class RoutePlan(val origin: Station, val destination: Station, val legs: Li
     val transfer = legs.firstOrNull { it.ride == null }
     val metres = legs.sumOf(RouteLeg::metres)
     val minutes =
-        ((legs.sumOf { it.ride?.let { route -> route.metres / 235.0 } ?: 0.0 }) +
+        ((legs.sumOf { it.ride?.let { route -> route.metres / BIKE_METRES_PER_MINUTE } ?: 0.0 }) +
                 if (transfer != null) 4 else 0)
             .toInt()
             .coerceAtLeast(1)
@@ -263,13 +268,20 @@ class Planner(private val catalog: Catalog, private val roads: RoadNetwork) {
 
     internal fun newSearch() = roads.newSearch()
 
-    private fun ride(from: GeoPoint, to: GeoPoint, budget: Int, reuse: SearchWorkspace? = null) =
+    private fun ride(
+        from: GeoPoint,
+        to: GeoPoint,
+        budget: Int,
+        reuse: SearchWorkspace? = null,
+        style: RideStyle = RideStyle.Standard,
+    ) =
         roads.ride(
             from,
             to,
             budget,
             if (to == serviceCentre) GeoPoint(120.440853, 30.424178) else null,
             reuse,
+            style.weights,
         )
 
     internal fun outdoor(station: Station) =
@@ -280,16 +292,22 @@ class Planner(private val catalog: Catalog, private val roads: RoadNetwork) {
         from: GeoPoint,
         to: GeoPoint,
         reuse: SearchWorkspace? = null,
+        style: RideStyle = RideStyle.Standard,
     ): RidePath? {
         if (from.distanceTo(to) < 1.0 && !roads.campuses.blocks(from, to))
             return measured(listOf(from, to))
-        val ride = ride(from, to, 8000, reuse) ?: return null
+        val ride = ride(from, to, 8000, reuse, style) ?: return null
         return measured(listOf(from) + ride.points + to)
     }
 
     @JvmOverloads
-    internal fun between(from: GeoPoint, to: GeoPoint, reuse: SearchWorkspace? = null): RidePath? {
-        val ride = ride(from, to, 80_000, reuse) ?: return estimate(from, to)
+    internal fun between(
+        from: GeoPoint,
+        to: GeoPoint,
+        reuse: SearchWorkspace? = null,
+        style: RideStyle = RideStyle.Standard,
+    ): RidePath? {
+        val ride = ride(from, to, 80_000, reuse, style) ?: return estimate(from, to)
         return measured(listOf(from) + ride.points + to)
     }
 
@@ -297,17 +315,27 @@ class Planner(private val catalog: Catalog, private val roads: RoadNetwork) {
         if (roads.campuses.blocks(from, to)) null else RidePath.unverified(from, to)
 
     @JvmOverloads
-    fun plan(origin: Station, destination: Station, allowEstimates: Boolean = false): RoutePlan {
+    fun plan(
+        origin: Station,
+        destination: Station,
+        allowEstimates: Boolean = false,
+        style: RideStyle = RideStyle.Standard,
+    ): RoutePlan {
         check(origin.id != destination.id) { "请选择两个不同的站点" }
         check(!origin.inactive && !destination.inactive) { "起点或终点在底表中标为停用" }
         fun bike(from: Station, to: Station) =
             RouteLeg(
                 from,
                 to,
-                ride(from.point, to.point, if (allowEstimates) 80_000 else Int.MAX_VALUE)
+                ride(
+                    from.point,
+                    to.point,
+                    if (allowEstimates) 80_000 else Int.MAX_VALUE,
+                    style = style,
+                )
                     ?: if (allowEstimates) {
                         estimate(from.point, to.point)
-                            ?: ride(from.point, to.point, Int.MAX_VALUE)
+                            ?: ride(from.point, to.point, Int.MAX_VALUE, style = style)
                             ?: throw NoOutdoorRoute()
                     } else error("「${from.displayName}」到「${to.displayName}」暂无可连通的离线骑行道路"),
             )

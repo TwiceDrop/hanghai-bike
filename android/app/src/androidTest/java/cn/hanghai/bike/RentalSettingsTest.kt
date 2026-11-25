@@ -21,6 +21,42 @@ class RentalSettingsTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
     @Test
+    fun paceAndStyleStayPendingUntilSavedAndSurviveRecreation() {
+        val settings = RentalSettings(ui.activity)
+        val previous = settings.read()
+        val pace = if (previous.pace == RidePace.Fast) RidePace.Relaxed else RidePace.Fast
+        val style =
+            if (previous.style == RideStyle.Standard) RideStyle.Greenway else RideStyle.Standard
+        fun open() {
+            val label = "换车上限 ${previous.rideLimitMinutes} 分钟"
+            ui.waitUntil(120_000) {
+                ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithText(label).performScrollTo().performClick()
+        }
+        fun selectPreferences() {
+            ui.onNodeWithText(pace.label).performScrollTo().performClick()
+            ui.onNodeWithText(style.label).performScrollTo().performClick()
+        }
+        try {
+            open()
+            selectPreferences()
+            ui.onNodeWithText("取消").performClick()
+            assertEquals(previous, settings.read())
+            open()
+            selectPreferences()
+            ui.onNodeWithText("保存").performClick()
+            assertEquals(previous.copy(pace = pace, style = style), settings.read())
+            ui.activityRule.scenario.recreate()
+            open()
+            ui.onNodeWithText(pace.label).assertIsSelected()
+            ui.onNodeWithText(style.label).assertIsSelected()
+        } finally {
+            settings.save(previous)
+        }
+    }
+
+    @Test
     fun saveReplansCurrentFareAndPersistsAcrossRecreation() {
         val settings = RentalSettings(ui.activity)
         val previous = settings.read()

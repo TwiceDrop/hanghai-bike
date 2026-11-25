@@ -62,6 +62,16 @@ internal fun TripPicker(
                     Text("换车上限 ${rentalTiming.rideLimitMinutes} 分钟")
                 }
             }
+            if (
+                rentalTiming.pace != RidePace.Standard || rentalTiming.style != RideStyle.Standard
+            ) {
+                Text(
+                    "${rentalTiming.pace.label} · ${rentalTiming.style.label}",
+                    Modifier.align(Alignment.End).padding(end = 12.dp, bottom = 4.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { onImport(true) }, modifier = Modifier.weight(1f)) {
                     Text("去高德选终点")
