@@ -83,6 +83,12 @@ v0.2.0 起使用同一张 APK 签名证书。证书 SHA-256 为 `F9:AA:F8:58:8B:
 
 正式 APK 输出到 `app/build/outputs/apk/release/app-release.apk`。第二条命令需要已连接的设备或模拟器，覆盖离线地点搜索、门到门行程、跨城骑行段、高德跳转参数和未安装处理。
 
+## 自动发布 GitHub Release
+
+从最新的 `main` 建立 `downloads/vX.Y.Z` 分支，将固定签名的正式包放在根目录，命名为 `hanghai-bike-X.Y.Z.apk`，并把对应的 SHA-256 加入同目录的 `SHA256SUMS.txt`。推送包含 APK 的提交后，GitHub Actions 会校验文件、上传附件、复核 GitHub 返回的摘要，再发布 Release。重试已有版本可在 Actions 的「Publish signed APK」中选「Run workflow」，输入 `vX.Y.Z`。
+
+工作流会使用仓库的 `HANGHAI_RELEASE_TOKEN` 或本次任务自带的 `GITHUB_TOKEN` 上传附件，所需仓库权限是 `contents: write`。APK 在构建环境签名。
+
 ## 重新生成离线数据
 
 构建 APK 直接使用已打包的数据。更新数据时使用 Python 3.12，安装 `osmium`、`pypinyin` 、`shapely>=2` 和 `Pillow`。将 `CATALOG` 指向交接包内的 `outputs/叮达出行点位_20261122`，`PBF` 指向浙江省的 OSM PBF，在本目录执行以下命令。
