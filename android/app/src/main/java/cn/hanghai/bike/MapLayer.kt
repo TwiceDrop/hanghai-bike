@@ -84,10 +84,10 @@ internal class MapLayer(val key: LayerKey, val paths: Array<Path>, val labels: L
     fun raster(viewWidth: Int, density: Density, dark: Boolean): StreetRaster {
         val metres = (key.bounds.east - key.bounds.west) * METRES_PER_LON
         val height = (key.bounds.north - key.bounds.south) * METRES_PER_LAT
-        // The key spans three bucket widths. Limit the texture even on tablets and foldables.
-        val scale = minOf(viewWidth * 2.2 / metres, 2048.0 / maxOf(metres, height))
-        val w = ceil(metres * scale).toInt().coerceIn(1, 2048)
-        val h = ceil(height * scale).toInt().coerceIn(1, 2048)
+        // The key spans three bucket widths. Cap bitmap size below 1536 px to curb LRU bitmap churn on mobile.
+        val scale = minOf(viewWidth * 1.8 / metres, 1536.0 / maxOf(metres, height))
+        val w = ceil(metres * scale).toInt().coerceIn(1, 1536)
+        val h = ceil(height * scale).toInt().coerceIn(1, 1536)
         val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565)
         val image = bitmap.asImageBitmap()
         CanvasDrawScope().draw(

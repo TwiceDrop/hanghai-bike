@@ -27,6 +27,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -133,8 +134,17 @@ internal fun RouteCard(
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
     val focusIndex = relayFocus(plan.legs.size, activeLeg, completedLegs)
-    val hasRide = plan.legs.any { it.mode == TravelMode.Ride }
-    val rideMetres = plan.legs.sumOf { if (it.mode == TravelMode.Ride) it.path.metres else 0.0 }
+    val hasRide = remember(plan) { plan.legs.any { it.mode == TravelMode.Ride } }
+    val rideMetres =
+        remember(plan) { plan.legs.sumOf { if (it.mode == TravelMode.Ride) it.path.metres else 0.0 } }
+    val stats =
+        remember(plan, hasRide, rideMetres) {
+            buildList {
+                add("步行 ${formatDistance(plan.walkMetres)}")
+                if (hasRide) add("骑行 ${formatDistance(rideMetres)}")
+                if (plan.fare > 0) add("轨道 ${plan.legs.sumOf { it.train?.stops ?: 0 }} 站")
+            }.joinToString(" · ")
+        }
     val summaryAccent =
         when {
             plan.fare > 0 -> if (dark) Color(0xFF9CB8F5) else Color(0xFF4867AD)
@@ -206,12 +216,7 @@ internal fun RouteCard(
             }
 
             if (plan.legs.isNotEmpty()) {
-                val stats = buildList {
-                    add("步行 ${formatDistance(plan.walkMetres)}")
-                    if (hasRide) add("骑行 ${formatDistance(rideMetres)}")
-                    if (plan.fare > 0) add("轨道 ${plan.legs.sumOf { it.train?.stops ?: 0 }} 站")
-                }
-                Text(stats.joinToString(" · "), Modifier.horizontalScroll(rememberScrollState()),
+                Text(stats, Modifier.horizontalScroll(rememberScrollState()),
                     maxLines = 1, style = tabularStyle(MaterialTheme.typography.bodySmall), color = colors.onSurfaceVariant)
             }
             if (hasRide) {

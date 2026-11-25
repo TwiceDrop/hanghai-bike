@@ -9,6 +9,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -38,6 +45,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -46,6 +54,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -339,8 +348,11 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         remember(origin, destination, rentalTiming, avoided) {
             androidx.compose.runtime.mutableStateMapOf<Int, Journey>()
         }
+    val plansSnapshot by remember(plans) { derivedStateOf { plans.toMap() } }
     var sort by rememberSaveable { mutableStateOf(RouteSort.Time) }
     var comparisonExpanded by rememberSaveable { mutableStateOf(false) }
+    var pickerExpanded by rememberSaveable { mutableStateOf(true) }
+    var autoCollapseSingleFare by remember { mutableStateOf(false) }
     val plan = if (requested) plans[selectedFare] else null
     var relay by remember(plan, selectedFare) { mutableStateOf(RelayProgress()) }
     val timerStore = remember(appContext) { RideTimerStore(appContext) }
@@ -421,6 +433,9 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         HomePerformance.event("更改行程端点")
         if (endpoint == Endpoint.Origin) selectedOrigin = place else destination = place
         requested = false
+        comparisonExpanded = false
+        pickerExpanded = true
+        autoCollapseSingleFare = false
         importText = ""
         choosing = null
         picking = null
@@ -480,6 +495,13 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                             }
                         }
                         .also { plans[0] = it }
+            if (autoCollapseSingleFare) {
+                autoCollapseSingleFare = false
+                if (fares.size <= 1) {
+                    comparisonExpanded = false
+                    pickerExpanded = false
+                }
+            }
             val planner = data.railway.FarePlanner(base, data.planner, data.catalog, fares, avoided)
             val pending = fares.filterNot(plans::containsKey).toMutableList()
             suspend fun planFare(amount: Int) {
@@ -521,46 +543,81 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
         contentAlignment = Alignment.TopCenter,
     ) {
+        val compactScreen = maxHeight < 520.dp
         val mapHeight =
-            if (picking != null) maxHeight * .50f else (maxHeight * .31f).coerceIn(160.dp, 250.dp)
+            when {
+                picking != null -> (maxHeight * .48f).coerceIn(190.dp, 360.dp)
+                compactScreen -> (maxHeight * .33f).coerceIn(150.dp, 220.dp)
+                else -> (maxHeight * .30f).coerceIn(175.dp, 240.dp)
+            }
+        val showComparison = picking == null && ready && (!requested || comparisonExpanded)
+        val fareBadge =
+            if (prices.size > 1 && plan != null) {
+                if (plan.fare > 0) "${plan.fare}元 · ${prices.size}档" else "0元 · ${prices.size}档"
+            } else null
+
         Column(Modifier.widthIn(max = 650.dp).fillMaxSize().padding(horizontal = 15.dp)) {
             HomeHeader { showingSources = true }
             PerformanceControls(showingPerformance) { showingPerformance = it }
-            timer?.let { running ->
-                RideTimerBar(
-                    timer = running,
-                    notificationsEnabled = notificationsEnabled,
-                    onRefresh = ::refreshTimer,
-                    onReset = {
-                        val target =
-                            relay.nextRentalTarget(plan?.legs.orEmpty(), running.targetStation)
-                        timer = timerStore.reset(rentalTiming.rideLimitMinutes, target)
-                    },
-                    onStop = {
-                        timerStore.stop()
-                        timer = null
-                    },
+            AnimatedVisibility(
+                visible = timer != null,
+                enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(180)) + fadeOut(tween(150)),
+            ) {
+                timer?.let { running ->
+                    RideTimerBar(
+                        timer = running,
+                        notificationsEnabled = notificationsEnabled,
+                        onRefresh = ::refreshTimer,
+                        onReset = {
+                            val target =
+                                relay.nextRentalTarget(plan?.legs.orEmpty(), running.targetStation)
+                            timer = timerStore.reset(rentalTiming.rideLimitMinutes, target)
+                        },
+                        onStop = {
+                            timerStore.stop()
+                            timer = null
+                        },
+                    )
+                }
+            }
+            if (!compactScreen) {
+                TripMapSection(
+                    data = data,
+                    origin = origin,
+                    destination = destination,
+                    plan = plan,
+                    onMapPick = onMapPick,
+                    onMapStation = onMapStation,
+                    mapHeight = mapHeight,
+                    picking = picking,
+                    location = location,
+                    avoided = avoided,
+                    highlightedLeg = relay.activeLeg,
+                    onCancelPicking = { picking = null },
                 )
+                Spacer(Modifier.height(10.dp))
             }
             Column(
                 Modifier.weight(1f).verticalScroll(scroll).padding(bottom = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                RouteMap(
-                    data.map,
-                    data.stationOverview,
-                    origin,
-                    destination,
-                    plan,
-                    onMapPick,
-                    onMapStation,
-                    Modifier.fillMaxWidth().height(mapHeight),
-                    picking?.label,
-                    location,
-                    avoidedStations = avoided,
-                    highlightedLeg = relay.activeLeg,
-                )
-                if (picking != null) TextButton(onClick = { picking = null }) { Text("取消地图选点") }
+                if (compactScreen) {
+                    TripMapSection(
+                        data = data,
+                        origin = origin,
+                        destination = destination,
+                        plan = plan,
+                        onMapPick = onMapPick,
+                        onMapStation = onMapStation,
+                        mapHeight = mapHeight,
+                        picking = picking,
+                        location = location,
+                        avoided = avoided,
+                        highlightedLeg = relay.activeLeg,
+                        onCancelPicking = { picking = null },
+                    )
+                }
                 TripPicker(
                     origin,
                     destination,
@@ -592,57 +649,109 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                         selectedOrigin = destination
                         destination = old
                         requested = false
+                        comparisonExpanded = false
+                        pickerExpanded = true
+                        autoCollapseSingleFare = false
                         launchError = null
                     },
                     onPlan = {
                         selectFare(selectedFare)
                         comparisonExpanded = true
+                        autoCollapseSingleFare = true
                     },
                     rentalTiming = rentalTiming,
                     editTiming = { editingTiming = true },
                     planned = plan != null,
+                    compact = !pickerExpanded,
+                    onToggleCompact = { pickerExpanded = !pickerExpanded },
+                    fareBadge = fareBadge,
+                    onOpenComparison =
+                        if (prices.size > 1) {
+                            { comparisonExpanded = true }
+                        } else null,
                 )
-                if (picking == null && ready) {
+                AnimatedVisibility(
+                    visible = showComparison,
+                    enter = expandVertically(tween(240)) + fadeIn(tween(200)),
+                    exit = shrinkVertically(tween(220)) + fadeOut(tween(160)),
+                ) {
                     RouteComparison(
-                        plans = plans.toMap(),
+                        plans = plansSnapshot,
                         sort = sort,
                         expanded = comparisonExpanded,
                         selectedFare = plan?.fare,
                         pending =
                             requested &&
                                 loadError == null &&
-                                plans.size + failedFares.size < prices.size,
+                                plansSnapshot.size + failedFares.size < prices.size,
                         onToggle = {
                             comparisonExpanded = !comparisonExpanded
+                            autoCollapseSingleFare = false
                             if (comparisonExpanded && !requested) selectFare(0)
                         },
                         onSort = {
                             if (!requested) selectFare(0)
+                            autoCollapseSingleFare = false
                             sort = it
                             comparisonExpanded = true
                         },
-                        onSelect = ::selectFare,
+                        onSelect = { fare ->
+                            selectFare(fare)
+                            autoCollapseSingleFare = false
+                            comparisonExpanded = false
+                            pickerExpanded = false
+                        },
                     )
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (plan != null) {
-                    RouteCard(
-                        plan = plan,
-                        openNavigation = ::openNavigation,
-                        avoidedCount = sessionAvoided.size,
-                        transferIds = transferIds,
-                        onAvoidStation = ::avoidForTrip,
-                        onClearAvoided = { sessionAvoided = emptySet() },
-                        activeLeg = relay.activeLeg,
-                        completedLegs = relay.completedLegs,
-                        timerActive = timer != null,
-                        onSelectLeg = { relay = relay.copy(activeLeg = it) },
-                        onCompleteLeg = { relay = relay.complete(it, plan.legs.size) },
-                        onStartTimer = ::startTimer,
-                        onRestartRelay = { relay = RelayProgress() },
-                        catalogById = data.catalog.byId,
-                    )
-                } else if (sessionAvoided.isNotEmpty()) {
+                AnimatedVisibility(
+                    visible = working && plan == null && !comparisonExpanded,
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(140)),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border =
+                            BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                            ),
+                    ) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("正在重新规划路线…", style = MaterialTheme.typography.titleSmall)
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+                AnimatedVisibility(
+                    visible = plan != null,
+                    enter = expandVertically(tween(240)) + fadeIn(tween(220)),
+                    exit = shrinkVertically(tween(180)) + fadeOut(tween(150)),
+                ) {
+                    plan?.let { activePlan ->
+                        RouteCard(
+                            plan = activePlan,
+                            openNavigation = ::openNavigation,
+                            avoidedCount = sessionAvoided.size,
+                            transferIds = transferIds,
+                            onAvoidStation = ::avoidForTrip,
+                            onClearAvoided = { sessionAvoided = emptySet() },
+                            activeLeg = relay.activeLeg,
+                            completedLegs = relay.completedLegs,
+                            timerActive = timer != null,
+                            onSelectLeg = { relay = relay.copy(activeLeg = it) },
+                            onCompleteLeg = { relay = relay.complete(it, activePlan.legs.size) },
+                            onStartTimer = ::startTimer,
+                            onRestartRelay = { relay = RelayProgress() },
+                            catalogById = data.catalog.byId,
+                        )
+                    }
+                }
+                if (plan == null && sessionAvoided.isNotEmpty()) {
                     TemporaryAvoidanceNotice(sessionAvoided.size) { sessionAvoided = emptySet() }
                 }
             }
@@ -671,6 +780,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             selectedFare = 0
             requested = planNow
             comparisonExpanded = planNow
+            autoCollapseSingleFare = planNow
             importingTrip = false
             tripText = ""
         }
@@ -740,6 +850,38 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             )
         }
     }
+}
+
+@Composable
+private fun TripMapSection(
+    data: BikeData,
+    origin: Place?,
+    destination: Place?,
+    plan: Journey?,
+    onMapPick: (GeoPoint) -> Unit,
+    onMapStation: (Station) -> Unit,
+    mapHeight: Dp,
+    picking: Endpoint?,
+    location: GeoPoint?,
+    avoided: Set<String>,
+    highlightedLeg: Int?,
+    onCancelPicking: () -> Unit,
+) {
+    RouteMap(
+        data.map,
+        data.stationOverview,
+        origin,
+        destination,
+        plan,
+        onMapPick,
+        onMapStation,
+        Modifier.fillMaxWidth().height(mapHeight),
+        picking?.label,
+        location,
+        avoidedStations = avoided,
+        highlightedLeg = highlightedLeg,
+    )
+    if (picking != null) TextButton(onClick = onCancelPicking) { Text("取消地图选点") }
 }
 
 @Composable

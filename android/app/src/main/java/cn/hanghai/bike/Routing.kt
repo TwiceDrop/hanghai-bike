@@ -158,7 +158,9 @@ private constructor(private val graph: IndexedGraph, internal val campuses: Camp
             queue.remove()
             if (current != pages.cost(node)) continue
             if (++visited > maxVisited) return null
-            val finish = finishNodes.indexOf(node)
+            val finish =
+                if (finishNodes.size == 1) (if (node == finishNodes[0]) 0 else -1)
+                else finishNodes.indexOf(node)
             if (finish >= 0 && current + finishGaps[finish] * 3.0 < best) {
                 best = current + finishGaps[finish] * 3.0
                 end = node

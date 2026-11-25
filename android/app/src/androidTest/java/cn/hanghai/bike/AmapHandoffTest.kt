@@ -170,8 +170,11 @@ class AmapHandoffTest {
         ui.onNodeWithText("按时间排序").performScrollTo().performClick()
         ui.waitUntil(180_000) { rows.fetchSemanticsNodes().size == 7 }
         top.performSemanticsAction(SemanticsActions.OnClick)
-        top.assertIsSelected()
+        ui.waitForIdle()
         ui.onNodeWithText("轨道接驳 · 7 元", substring = true).assertExists()
+        ui.onNodeWithText("按价格排序").assertDoesNotExist()
+        ui.onNodeWithText("重选方案", substring = true).performScrollTo().performClick()
+        top.assertIsSelected()
         val timed = visibleOrder()
         assertEquals(timed.sortedWith(compareBy({ it.second }, { it.first })), timed)
         for (sort in listOf(RouteSort.Price, RouteSort.Value)) {
@@ -189,11 +192,14 @@ class AmapHandoffTest {
                     swipeUp(startY = height * .82f, endY = height * .52f, durationMillis = 500)
                 }
         }
-        route.assertIsDisplayed().performClick().assertIsSelected()
+        route.assertIsDisplayed().performClick()
+        ui.waitForIdle()
         ui.onNodeWithText("轨道接驳 · 2 元", substring = true).assertExists()
+        ui.onNodeWithText("按性价比排序").assertDoesNotExist()
+        ui.onNodeWithText("重选方案", substring = true).performScrollTo().performClick()
         ui.onNodeWithText("收起表格").performScrollTo().performClick()
         assertTrue(visibleOrder().isEmpty())
-        ui.onNodeWithText("展开表格").performClick()
+        ui.onNodeWithText("重选方案", substring = true).performScrollTo().performClick()
         ui.onNodeWithText("按性价比排序").assertIsSelected()
         route.assertIsSelected()
     }
