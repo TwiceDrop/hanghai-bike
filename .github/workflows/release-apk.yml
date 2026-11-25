@@ -33,7 +33,7 @@ jobs:
           apk="hanghai-bike-${TAG#v}.apk"
           revision=$(gh api "repos/$GH_REPO/git/ref/heads/downloads/$TAG" --jq .object.sha)
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
-          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/$apk?ref=$revision" > "$apk"
+          curl --fail --silent --show-error --retry 2 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw+json' "https://api.github.com/repos/$GH_REPO/contents/$apk?ref=$revision" --output "$apk"
           gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/SHA256SUMS.txt?ref=$revision" > sums
           awk -v filename="$apk" '$2 == filename' sums > expected
           sha256sum --strict --check expected
