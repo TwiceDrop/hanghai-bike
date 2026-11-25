@@ -1,8 +1,9 @@
-name: Attach signed APK
+name: Publish signed APK
 
 on:
-  release:
-    types: [published]
+  push:
+    branches: ['downloads/v*']
+    paths: ['hanghai-bike-*.apk']
   workflow_dispatch:
     inputs:
       tag:
@@ -14,7 +15,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: attach-apk-${{ github.event.release.tag_name || inputs.tag }}
+  group: publish-apk-${{ inputs.tag && format('downloads/{0}', inputs.tag) || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -22,13 +23,14 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GH_REPO: ${{ github.repository }}
-      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - name: Download and verify the signed distribution
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          TAG=${TAG#downloads/}
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           apk="hanghai-bike-${TAG#v}.apk"
           revision=$(gh api "repos/$GH_REPO/git/ref/heads/downloads/$TAG" --jq .object.sha)
@@ -37,14 +39,30 @@ jobs:
           gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/SHA256SUMS.txt?ref=$revision" > sums
           awk -v filename="$apk" '$2 == filename' sums > expected
           sha256sum --strict --check expected
-      - name: Attach APK to the existing Release
+          printf 'TAG=%s\nREVISION=%s\n' "$TAG" "$revision" >> "$GITHUB_ENV"
+      - name: Attach the verified APK and publish
         env:
-          GH_TOKEN: ${{ secrets.HANGHAI_RELEASE_TOKEN || github.token }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TOKEN: ${{ secrets.HANGHAI_RELEASE_TOKEN }}
         run: |
           set -euo pipefail
           apk="hanghai-bike-${TAG#v}.apk"
+          if ! gh release view "$TAG" --json tagName > /dev/null; then
+            gh release create "$TAG" --draft --target "$REVISION" --title "杭海骑行 $TAG" --generate-notes
+          fi
+          release=$(gh release view "$TAG" --json apiUrl,isDraft)
+          api=$(jq -r .apiUrl <<< "$release")
+          id=${api##*/}
+          [[ "$id" =~ ^[0-9]+$ ]]
+          assets="repos/$GH_REPO/releases/$id/assets"
           expected="sha256:$(sha256sum "$apk" | cut -d' ' -f1)"
-          assets=$(gh release view "$TAG" --json assets)
-          existing=$(jq -r --arg name "$apk" '.assets[] | select(.name == $name) | .digest' <<< "$assets")
-          if [[ "$existing" == "$expected" ]]; then exit 0; fi
-          gh release upload "$TAG" "$apk"
+          digest() { gh api "$assets" | jq -r --arg name "$apk" '.[] | select(.name == $name) | .digest'; }
+          if [[ "$(digest)" != "$expected" ]]; then
+            if [[ -z "$RELEASE_TOKEN" ]] || ! GH_TOKEN="$RELEASE_TOKEN" gh release upload "$TAG" "$apk"; then
+              gh release upload "$TAG" "$apk" || { echo "::error::GitHub could not upload the APK with repository contents:write"; exit 1; }
+            fi
+          fi
+          [[ "$(digest)" == "$expected" ]] || { echo "::error::The release asset checksum differs from the signed APK"; exit 1; }
+          if [[ "$(jq -r .isDraft <<< "$release")" == true ]]; then
+            gh release edit "$TAG" --draft=false
+          fi
