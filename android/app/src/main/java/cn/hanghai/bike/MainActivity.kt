@@ -640,6 +640,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                         onCompleteLeg = { relay = relay.complete(it, plan.legs.size) },
                         onStartTimer = ::startTimer,
                         onRestartRelay = { relay = RelayProgress() },
+                        catalogById = data.catalog.byId,
                     )
                 } else if (sessionAvoided.isNotEmpty()) {
                     TemporaryAvoidanceNotice(sessionAvoided.size) { sessionAvoided = emptySet() }
