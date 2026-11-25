@@ -546,11 +546,13 @@ internal fun ActiveLegHeroCard(
     AnimatedContent(
         targetState = focusIndex,
         transitionSpec = {
+            val from = initialState
+            val to = targetState
             when {
-                targetState != null && initialState != null && targetState > initialState ->
+                from != null && to != null && to > from ->
                     (slideInHorizontally(tween(220)) { it / 5 } + fadeIn(tween(200)))
                         .togetherWith(slideOutHorizontally(tween(180)) { -it / 5 } + fadeOut(tween(150)))
-                targetState != null && initialState != null && targetState < initialState ->
+                from != null && to != null && to < from ->
                     (slideInHorizontally(tween(220)) { -it / 5 } + fadeIn(tween(200)))
                         .togetherWith(slideOutHorizontally(tween(180)) { it / 5 } + fadeOut(tween(150)))
                 else -> fadeIn(tween(200)).togetherWith(fadeOut(tween(160)))

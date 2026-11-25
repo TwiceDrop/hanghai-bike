@@ -236,6 +236,7 @@ internal fun RouteMap(
             }
         }
     var camera by remember { mutableStateOf(Camera.fit(stations.bounds, viewSize)) }
+    var touching by remember { mutableStateOf(false) }
     val animScope = rememberCoroutineScope()
     var cameraAnimJob by remember { mutableStateOf<Job?>(null) }
     val lines = remember(route) { route?.legs.orEmpty().map(::ProjectedLeg) }
@@ -304,6 +305,7 @@ internal fun RouteMap(
     val hasViewport = viewSize.width > 0 && viewSize.height > 0
     fun animateCameraTo(target: Camera) {
         cameraAnimJob?.cancel()
+        if (touching) return
         if (!hasViewport || camera.widthMetres <= 0 || target.widthMetres <= 0) {
             camera = target
             return
@@ -400,7 +402,6 @@ internal fun RouteMap(
         }
     }
     val sizePx = Size(viewSize.width.toFloat(), viewSize.height.toFloat())
-    var touching by remember { mutableStateOf(false) }
     val band by
         remember(viewSize, density) {
             derivedStateOf {
@@ -544,6 +545,7 @@ internal fun RouteMap(
                                 requireUnconsumed = false,
                                 pass = PointerEventPass.Initial,
                             )
+                            cameraAnimJob?.cancel()
                             userMoved = true
                             touching = true
                             val trace = HomePerformance.timeline

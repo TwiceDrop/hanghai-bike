@@ -27,6 +27,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -243,20 +244,23 @@ internal fun RouteCard(
                     onSelectLeg = onSelectLeg,
                 )
                 Spacer(Modifier.height(12.dp))
-                ActiveLegHeroCard(
-                    plan = plan,
-                    focusIndex = focusIndex,
-                    catalogById = catalogById,
-                    transferIds = transferIds,
-                    timerActive = timerActive,
-                    dark = dark,
-                    openNavigation = openNavigation,
-                    onSelectLeg = onSelectLeg,
-                    onCompleteLeg = onCompleteLeg,
-                    onStartTimer = onStartTimer,
-                    onRestartRelay = onRestartRelay,
-                    onAvoidStation = onAvoidStation,
-                )
+                // Outgoing leg indices are only valid within their own itinerary.
+                key(plan) {
+                    ActiveLegHeroCard(
+                        plan = plan,
+                        focusIndex = focusIndex,
+                        catalogById = catalogById,
+                        transferIds = transferIds,
+                        timerActive = timerActive,
+                        dark = dark,
+                        openNavigation = openNavigation,
+                        onSelectLeg = onSelectLeg,
+                        onCompleteLeg = onCompleteLeg,
+                        onStartTimer = onStartTimer,
+                        onRestartRelay = onRestartRelay,
+                        onAvoidStation = onAvoidStation,
+                    )
+                }
 
                 Spacer(Modifier.height(10.dp))
                 Row(
