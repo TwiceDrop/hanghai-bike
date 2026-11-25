@@ -14,6 +14,71 @@ import org.junit.Test
 
 class PlannerCoreTest {
     @Test
+    fun rentalDistancesAndRenewalThresholdFollowPace() {
+        val defaults = RentalTiming()
+        assertEquals(55, defaults.rideLimitMinutes)
+        assertEquals(12_925.0, defaults.limitMetres, 0.0)
+        assertEquals(11_280.0, defaults.targetMetres, 0.0)
+        assertEquals(RentalTiming(55, RidePace.Standard, RideStyle.Standard), defaults)
+
+        for ((pace, speed) in
+            listOf(RidePace.Relaxed to 185.0, RidePace.Standard to 235.0, RidePace.Fast to 285.0)) {
+            val timing = RentalTiming(30, pace)
+            val limit = 30 * speed
+            assertEquals(limit, timing.limitMetres, 0.0)
+            assertEquals(limit * 48 / 55, timing.targetMetres, 0.0)
+            assertFalse(RidePath(emptyList(), limit).needsRenewal(timing))
+            assertTrue(RidePath(emptyList(), limit + 1).needsRenewal(timing))
+        }
+    }
+
+    @Test
+    fun routeStylesPreserveAdmissibleWeightsAndDistinguishPreferences() {
+        assertArrayEquals(
+            doubleArrayOf(1.0, 1.0, 1.10, 1.35, 1.48),
+            RideStyle.Standard.weights,
+            0.0,
+        )
+        assertArrayEquals(
+            doubleArrayOf(1.0, 1.0, 1.28, 2.15, 1.85),
+            RideStyle.Greenway.weights,
+            0.0,
+        )
+        for (style in RideStyle.entries) {
+            assertTrue(style.weights.all { it >= 1.0 })
+        }
+        val timing = RentalTiming(48)
+        assertEquals(timing, timing.copy())
+        assertNotEquals(timing, timing.copy(pace = RidePace.Fast))
+        assertNotEquals(timing, timing.copy(style = RideStyle.Greenway))
+    }
+
+    @Test
+    fun journeyUsesPersonalPaceForRidingOnly() {
+        val start = Place(GeoPoint(120.3, 30.4), "起点")
+        val dock = Station("test", "还车点", "杭州", GeoPoint(120.32, 30.4), null, false, "", "", false)
+        val end = dock.asPlace()
+        val ride =
+            JourneyLeg(
+                start,
+                end,
+                TravelMode.Ride,
+                RidePath(listOf(start.point, end.point), 2115.0),
+            )
+        val trip = Journey(start, end, dock, listOf(ride), rentalTiming = RentalTiming(48))
+        assertEquals(9, trip.minutes)
+
+        val walk = JourneyLeg(end, end, TravelMode.Walk, RidePath(listOf(end.point), 150.0))
+        for ((pace, expectedMinutes) in
+            listOf(RidePace.Relaxed to 14, RidePace.Standard to 11, RidePace.Fast to 10)) {
+            val timing = trip.rentalTiming.copy(pace = pace)
+            val mixed = trip.copy(legs = listOf(ride, walk), rentalTiming = timing)
+            assertEquals(expectedMinutes, mixed.minutes)
+            assertEquals(2115.0 / pace.metresPerMinute + 2, mixed.travelMinutes, 0.0)
+        }
+    }
+
+    @Test
     fun queuePreservesCostsAndNodesAcrossGrowthAndTies() {
         val random = Random(37)
         val queue = SearchQueue()

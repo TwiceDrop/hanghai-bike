@@ -4,7 +4,27 @@ import kotlin.math.abs
 
 internal const val BIKE_METRES_PER_MINUTE = 235.0
 
-data class RentalTiming(val rideLimitMinutes: Int = DEFAULT_LIMIT) {
+enum class RidePace(val label: String, val metresPerMinute: Double) {
+    Relaxed("悠闲", 185.0),
+    Standard("标准", BIKE_METRES_PER_MINUTE),
+    Fast("较快", 285.0),
+}
+
+enum class RideStyle(val label: String, private val roadWeights: DoubleArray) {
+    Standard("标准路网", doubleArrayOf(1.0, 1.0, 1.10, 1.35, 1.48)),
+    Greenway("优先绿道支路", doubleArrayOf(1.0, 1.0, 1.28, 2.15, 1.85));
+
+    val weights: DoubleArray
+        get() = roadWeights.copyOf()
+}
+
+data class RentalTiming
+@JvmOverloads
+constructor(
+    val rideLimitMinutes: Int = DEFAULT_LIMIT,
+    val pace: RidePace = RidePace.Standard,
+    val style: RideStyle = RideStyle.Standard,
+) {
     companion object {
         const val DEFAULT_LIMIT = 55
         val limits = 15..60
@@ -14,7 +34,7 @@ data class RentalTiming(val rideLimitMinutes: Int = DEFAULT_LIMIT) {
         require(rideLimitMinutes in limits)
     }
 
-    internal val limitMetres = rideLimitMinutes * BIKE_METRES_PER_MINUTE
+    internal val limitMetres = rideLimitMinutes * pace.metresPerMinute
     // Preserve the previous 48-minute target at the default 55-minute limit.
     internal val targetMetres = limitMetres * 48.0 / DEFAULT_LIMIT
 }
@@ -53,7 +73,7 @@ internal class RentalStops(catalog: Catalog, private val bikes: Planner) {
                     ?: if (timing.rideLimitMinutes < RentalTiming.limits.last) {
                         val fallback =
                             minOf(
-                                RentalTiming.limits.last * BIKE_METRES_PER_MINUTE,
+                                RentalTiming.limits.last * timing.pace.metresPerMinute,
                                 current.path.planningMetres() - 1000,
                             )
                         if (fallback > timing.limitMetres)
@@ -123,14 +143,14 @@ internal class RentalStops(catalog: Catalog, private val bikes: Planner) {
             val first: RidePath
             val second: RidePath
             if (route.straightLine) {
-                first = bikes.between(leg.from.point, via.point, search) ?: continue
+                first = bikes.between(leg.from.point, via.point, search, timing.style) ?: continue
                 if (first.planningMetres() > limit) continue
-                second = bikes.between(via.point, leg.to.point, search) ?: continue
+                second = bikes.between(via.point, leg.to.point, search, timing.style) ?: continue
                 if (second.planningMetres() >= route.planningMetres() - 1000) continue
             } else {
                 val pivot = shape[c.index]
-                val incoming = bikes.connector(pivot, via.point, search) ?: continue
-                val outgoing = bikes.connector(via.point, pivot, search) ?: continue
+                val incoming = bikes.connector(pivot, via.point, search, timing.style) ?: continue
+                val outgoing = bikes.connector(via.point, pivot, search, timing.style) ?: continue
                 if (incoming.metres + outgoing.metres > 2500) continue
                 first = measured(shape.take(c.index + 1) + incoming.points)
                 if (first.metres > limit) continue

@@ -42,7 +42,7 @@ data class Journey(
     internal val travelMinutes =
         legs.sumOf { leg ->
             when (leg.mode) {
-                TravelMode.Ride -> leg.path.planningMetres() / BIKE_METRES_PER_MINUTE
+                TravelMode.Ride -> leg.path.planningMetres() / rentalTiming.pace.metresPerMinute
                 TravelMode.Rail -> (leg.train?.seconds ?: 0) / 60.0
                 TravelMode.Walk,
                 TravelMode.Transfer -> leg.path.planningMetres() / WALK_METRES_PER_MINUTE
@@ -186,7 +186,7 @@ class JourneyPlanner(
             )
         val rides =
             try {
-                bikes.plan(start.station, end.station, allowEstimates = true)
+                bikes.plan(start.station, end.station, allowEstimates = true, style = timing.style)
             } catch (e: NoOutdoorRoute) {
                 return walkOnly(walks.path(origin.point, destination.point) ?: throw e)
             }

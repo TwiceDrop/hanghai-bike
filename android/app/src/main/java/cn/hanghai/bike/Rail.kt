@@ -144,10 +144,11 @@ internal class RailNetwork(assets: AssetManager) {
         origin: Place,
         destination: Place,
         prices: Set<Int>,
+        speedMetresPerMinute: Double = BIKE_METRES_PER_MINUTE,
     ): Map<Int, List<Option>> {
         fun access(p: Place, s: Place): Int {
             val metres = p.point.distanceTo(s.point)
-            return (minOf(metres * 1.25 / 75, 4 + metres * 1.28 / BIKE_METRES_PER_MINUTE) * 60)
+            return (minOf(metres * 1.25 / 75, 4 + metres * 1.28 / speedMetresPerMinute) * 60)
                 .roundToInt()
         }
         val entry = stations.map { access(origin, it) }
@@ -231,7 +232,14 @@ internal class RailNetwork(assets: AssetManager) {
         private val catalog: Catalog,
         prices: List<Int>,
     ) {
-        private val options by lazy { candidates(base.origin, base.destination, prices.toSet()) }
+        private val options by lazy {
+            candidates(
+                base.origin,
+                base.destination,
+                prices.toSet(),
+                base.rentalTiming.pace.metresPerMinute,
+            )
+        }
         private val before = StationAccessCache { station ->
             planner.railAccess(base.origin, stations[station], base.rentalTiming)
         }
