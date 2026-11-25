@@ -1,4 +1,4 @@
-"""Create the two-city offline vector map and searchable gazetteer from an OSM PBF."""
+"""Build the two-city offline map from an OSM PBF, or reindex its existing SQLite archive."""
 import argparse
 import gzip
 import heapq
@@ -9,27 +9,28 @@ import sqlite3
 import struct
 import tempfile
 import unicodedata
+from contextlib import closing
 from functools import lru_cache
 from pathlib import Path
 
-import osmium
-import shapely
-from pypinyin import lazy_pinyin
-from shapely.geometry import LineString, Point, Polygon
-
 CITIES = {3221112: "杭州", 4590545: "海宁"}
-WKB = osmium.geom.WKBFactory()
 
 
 def geometry(hex_wkb):
+    import shapely
+
     return shapely.from_wkb(bytes.fromhex(hex_wkb))
 
 
 def boundaries(pbf):
+    import osmium
+    import shapely
+
+    wkb = osmium.geom.WKBFactory()
     cities = {}
     for obj in osmium.FileProcessor(pbf).with_areas(osmium.filter.IdFilter(CITIES.keys())).with_filter(osmium.filter.EntityFilter(osmium.osm.AREA)):
         if not obj.from_way() and obj.orig_id() in CITIES:
-            geom = geometry(WKB.create_multipolygon(obj))
+            geom = geometry(wkb.create_multipolygon(obj))
             if not geom.is_valid:
                 geom = shapely.make_valid(geom)
             shapely.prepare(geom)
@@ -45,6 +46,8 @@ def norm(s):
 
 @lru_cache(maxsize=65536)
 def phonetic(s):
+    from pypinyin import lazy_pinyin
+
     parts = lazy_pinyin(s)
     return norm("".join(parts)), norm("".join(p[0] for p in parts if p))
 
@@ -198,114 +201,140 @@ def finish_index(db):
     db.executemany("INSERT INTO words VALUES(?,?)", sorted(postings.items()))
     db.executemany("INSERT INTO syllables VALUES(?,?)", [(c,phonetic(c)[0]) for c in sorted(characters)])
     build_short_prefixes(db)
-    db.executescript("CREATE INDEX IF NOT EXISTS label_lon ON places(lon); PRAGMA user_version=2;")
+    optimize_indexes(db)
+
+
+def optimize_indexes(db):
+    # tiles.id refers to the implicit features.rowid, which VACUUM can renumber.
+    bounds_sql = "SELECT min(rowid), max(rowid) FROM features"
+    feature_ids = db.execute(bounds_sql).fetchone()
+    db.executescript("""
+        DROP INDEX IF EXISTS label_lon;
+        CREATE INDEX IF NOT EXISTS label_lon_lat ON places(lon, lat, priority);
+        ANALYZE;
+        PRAGMA user_version=2;
+        VACUUM;
+    """)
+    if db.execute(bounds_sql).fetchone() != feature_ids:
+        raise ValueError("VACUUM renumbered feature IDs referenced by tiles")
     if db.execute("PRAGMA main.quick_check").fetchone() != ("ok",):
         raise ValueError("invalid city database")
 
 
-class CityMap(osmium.SimpleHandler):
-    def __init__(self, db, cities):
-        super().__init__()
-        self.db, self.cities = db, cities
-        self.region = shapely.union_all(list(cities.values()))
-        shapely.prepare(self.region)
-        self.way_points = {}
-        self.node_points = {}
-        self.relations = {}
+def make_handler(db, cities):
+    import osmium
+    import shapely
+    from shapely.geometry import LineString, Point, Polygon
 
-    def city(self, p):
-        return next((c for c, poly in self.cities.items() if poly.covers(p)), None)
+    wkb = osmium.geom.WKBFactory()
 
-    def place(self, key, tags, p):
-        name, address, alias = names(tags)
-        use = next((tags.get(k) for k in ("amenity","shop","tourism","leisure","public_transport","railway","highway") if tags.get(k)), "")
-        kind = USES.get(use)
-        if kind: alias.append(kind)
-        if not name and (kind or any(k in tags for k in ("amenity","shop","tourism","office","leisure"))):
-            kind = kind or category(tags)[0]
-            name = f"{kind}（{address or format(p.y,'.5f') + ', ' + format(p.x,'.5f')}）"
-        if name: self.record(key, name, address, alias, *category(tags), p)
+    class CityMap(osmium.SimpleHandler):
+        def __init__(self, db, cities):
+            super().__init__()
+            self.db, self.cities = db, cities
+            self.region = shapely.union_all(list(cities.values()))
+            shapely.prepare(self.region)
+            self.way_points = {}
+            self.node_points = {}
+            self.relations = {}
 
-    def record(self, key, name, address, aliases, category_name, priority, p, service_city=None):
-        city = service_city or self.city(p)
-        if not city: return
-        terms = list(dict.fromkeys(filter(None, map(norm, [name, *aliases, address, category_name]))))
-        roman = list(dict.fromkeys(item for a in [name, *aliases] for item in phonetic(a) if item))
-        self.db.execute("INSERT OR IGNORE INTO places(source,name,city,category,address,lon,lat,priority,aliases,roman) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                              (key, name, city, category_name, address, p.x, p.y, priority, "|".join(terms), "|".join(roman)))
+        def city(self, p):
+            return next((c for c, poly in self.cities.items() if poly.covers(p)), None)
 
-    def node(self, n):
-        if not n.tags or not n.location.valid(): return
-        p = Point(n.location.lon, n.location.lat)
-        if self.region.covers(p):
-            self.node_points[n.id] = (p.x,p.y)
-            self.place("n"+str(n.id), n.tags, p)
+        def place(self, key, tags, p):
+            name, address, alias = names(tags)
+            use = next((tags.get(k) for k in ("amenity","shop","tourism","leisure","public_transport","railway","highway") if tags.get(k)), "")
+            kind = USES.get(use)
+            if kind: alias.append(kind)
+            if not name and (kind or any(k in tags for k in ("amenity","shop","tourism","office","leisure"))):
+                kind = kind or category(tags)[0]
+                name = f"{kind}（{address or format(p.y,'.5f') + ', ' + format(p.x,'.5f')}）"
+            if name: self.record(key, name, address, alias, *category(tags), p)
 
-    def clipped(self, geom):
-        if not self.region.intersects(geom): return None
-        if self.region.covers(geom): return geom
-        return self.region.intersection(geom if geom.is_valid else shapely.make_valid(geom))
+        def record(self, key, name, address, aliases, category_name, priority, p, service_city=None):
+            city = service_city or self.city(p)
+            if not city: return
+            terms = list(dict.fromkeys(filter(None, map(norm, [name, *aliases, address, category_name]))))
+            roman = list(dict.fromkeys(item for a in [name, *aliases] for item in phonetic(a) if item))
+            self.db.execute("INSERT OR IGNORE INTO places(source,name,city,category,address,lon,lat,priority,aliases,roman) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                                  (key, name, city, category_name, address, p.x, p.y, priority, "|".join(terms), "|".join(roman)))
 
-    def draw(self, geom, tags, area):
-        kind, detail = style(tags,area)
-        for part in pieces(geom):
-            shape = LineString(part[0])
-            w,s,e,n = shape.bounds
-            coarse = None
-            if detail < 3 and sum(map(len,part)) > 8:
-                coarse = encode([LineString(ring).simplify(0.00045).coords for ring in part])
-            i = self.db.execute("INSERT INTO features VALUES(?,?,?,?,?,?,?,?)",
-                                (kind,detail,encode(part),coarse,w,e,s,n)).lastrowid
-            self.db.executemany("INSERT INTO tiles VALUES(?,?,?,?)",
-                ((x,y,detail,i) for x in range(math.floor(w*40),math.floor(e*40)+1)
-                                for y in range(math.floor(s*40),math.floor(n*40)+1)))
+        def node(self, n):
+            if not n.tags or not n.location.valid(): return
+            p = Point(n.location.lon, n.location.lat)
+            if self.region.covers(p):
+                self.node_points[n.id] = (p.x,p.y)
+                self.place("n"+str(n.id), n.tags, p)
 
-    def way(self, w):
-        try: line = geometry(WKB.create_linestring(w))
-        except (RuntimeError,ValueError): return
-        g = self.clipped(line)
-        area = w.is_closed() and (w.tags.get("area") == "yes" or not ("highway" in w.tags or "railway" in w.tags)
-                  and any(tag in w.tags for tag in ("building","building:part","landuse","natural","leisure","amenity","water")))
-        if area:
-            polygon = Polygon(line.coords)
-            g = self.clipped(polygon if polygon.is_valid else shapely.make_valid(polygon))
-        if g is None or g.is_empty: return
-        p = g.representative_point() if area or g.geom_type not in ("LineString","MultiLineString") else g.interpolate(.5, normalized=True)
-        self.way_points[w.id] = (p.x,p.y)
-        if w.tags:
-            self.draw(g,w.tags,area)
-            self.place("w"+str(w.id), w.tags, p)
+        def clipped(self, geom):
+            if not self.region.intersects(geom): return None
+            if self.region.covers(geom): return geom
+            return self.region.intersection(geom if geom.is_valid else shapely.make_valid(geom))
 
-    def area(self, a):
-        if a.from_way(): return
-        try: geom = geometry(WKB.create_multipolygon(a))
-        except (RuntimeError,ValueError): return
-        g = self.clipped(geom if geom.is_valid else shapely.make_valid(geom))
-        if g is None or g.is_empty: return
-        self.draw(g,a.tags,True)
-        self.place("r"+str(a.orig_id()),a.tags,g.representative_point())
+        def draw(self, geom, tags, area):
+            kind, detail = style(tags,area)
+            for part in pieces(geom):
+                shape = LineString(part[0])
+                w,s,e,n = shape.bounds
+                coarse = None
+                if detail < 3 and sum(map(len,part)) > 8:
+                    coarse = encode([LineString(ring).simplify(0.00045).coords for ring in part])
+                i = self.db.execute("INSERT INTO features VALUES(?,?,?,?,?,?,?,?)",
+                                    (kind,detail,encode(part),coarse,w,e,s,n)).lastrowid
+                self.db.executemany("INSERT INTO tiles VALUES(?,?,?,?)",
+                    ((x,y,detail,i) for x in range(math.floor(w*40),math.floor(e*40)+1)
+                                    for y in range(math.floor(s*40),math.floor(n*40)+1)))
 
-    def relation(self, rel):
-        if not names(rel.tags)[0]: return
-        members = sorted(rel.members, key=lambda m: m.role not in ("label","admin_centre","stop"))
-        self.relations[rel.id] = dict(rel.tags), [(m.type,m.ref) for m in members]
+        def way(self, w):
+            try: line = geometry(wkb.create_linestring(w))
+            except (RuntimeError,ValueError): return
+            g = self.clipped(line)
+            area = w.is_closed() and (w.tags.get("area") == "yes" or not ("highway" in w.tags or "railway" in w.tags)
+                      and any(tag in w.tags for tag in ("building","building:part","landuse","natural","leisure","amenity","water")))
+            if area:
+                polygon = Polygon(line.coords)
+                g = self.clipped(polygon if polygon.is_valid else shapely.make_valid(polygon))
+            if g is None or g.is_empty: return
+            p = g.representative_point() if area or g.geom_type not in ("LineString","MultiLineString") else g.interpolate(.5, normalized=True)
+            self.way_points[w.id] = (p.x,p.y)
+            if w.tags:
+                self.draw(g,w.tags,area)
+                self.place("w"+str(w.id), w.tags, p)
 
-    def finish_relations(self):
-        positions = {"n":self.node_points, "w":self.way_points, "r":{}}
-        pending = self.relations
-        while pending:
-            unresolved = {}
-            for i,(tags,members) in pending.items():
-                pos = next((positions[t][ref] for t,ref in members if ref in positions[t]),None)
-                if pos:
-                    positions["r"][i] = pos
-                    self.place("r"+str(i),tags,Point(pos))
-                else: unresolved[i] = tags,members
-            if len(unresolved) == len(pending): break
-            pending = unresolved
+        def area(self, a):
+            if a.from_way(): return
+            try: geom = geometry(wkb.create_multipolygon(a))
+            except (RuntimeError,ValueError): return
+            g = self.clipped(geom if geom.is_valid else shapely.make_valid(geom))
+            if g is None or g.is_empty: return
+            self.draw(g,a.tags,True)
+            self.place("r"+str(a.orig_id()),a.tags,g.representative_point())
+
+        def relation(self, rel):
+            if not names(rel.tags)[0]: return
+            members = sorted(rel.members, key=lambda m: m.role not in ("label","admin_centre","stop"))
+            self.relations[rel.id] = dict(rel.tags), [(m.type,m.ref) for m in members]
+
+        def finish_relations(self):
+            positions = {"n":self.node_points, "w":self.way_points, "r":{}}
+            pending = self.relations
+            while pending:
+                unresolved = {}
+                for i,(tags,members) in pending.items():
+                    pos = next((positions[t][ref] for t,ref in members if ref in positions[t]),None)
+                    if pos:
+                        positions["r"][i] = pos
+                        self.place("r"+str(i),tags,Point(pos))
+                    else: unresolved[i] = tags,members
+                if len(unresolved) == len(pending): break
+                pending = unresolved
+
+    return CityMap(db, cities)
 
 
 def add_stations(handler, rows):
+    from shapely.geometry import Point
+
     # The operator's city can differ from the municipal boundary at a transfer.
     signs = {"hn:500000239":"海宁高铁西站 B", "hn:500000240":"海宁高铁西站 A", "hn:500000317":"南大街南（海宁侧）"}
     for row in rows:
@@ -314,25 +343,56 @@ def add_stations(handler, rows):
                 [row["name"],row["number"] or ""],"公共自行车",5,Point(row["lon"],row["lat"]),row["city"])
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("pbf")
-    parser.add_argument("stations")
-    parser.add_argument("output")
-    args = parser.parse_args()
-    cities = boundaries(args.pbf)
+def write_archive(dbfile, output):
+    with dbfile.open("rb") as src, output.open("wb") as raw:
+        with gzip.GzipFile(fileobj=raw, mode="wb", mtime=0, filename="") as out:
+            shutil.copyfileobj(src, out)
+
+
+def reindex(archive):
+    # Stage beside the original so the final replacement is atomic even on another filesystem.
+    with tempfile.TemporaryDirectory(dir=archive.parent) as tmp:
+        dbfile = Path(tmp) / "cities.sqlite"
+        with gzip.open(archive, "rb") as src, dbfile.open("wb") as dest:
+            shutil.copyfileobj(src, dest)
+        with closing(sqlite3.connect(dbfile)) as db:
+            optimize_indexes(db)
+        staged = Path(tmp) / "cities.sqlite.gz"
+        write_archive(dbfile, staged)
+        shutil.copymode(archive, staged)
+        staged.replace(archive)
+
+
+def build(pbf, stations, output):
+    cities = boundaries(pbf)
     print("City bounds:", {k:v.bounds for k,v in cities.items()}, flush=True)
     with tempfile.TemporaryDirectory() as tmp:
-        dbfile = Path(tmp)/"cities.sqlite"
-        db = sqlite3.connect(dbfile)
-        setup(db)
-        handler = CityMap(db,cities)
-        handler.apply_file(args.pbf, locations=True, idx="flex_mem")
-        handler.finish_relations()
-        add_stations(handler,json.loads(Path(args.stations).read_bytes())["stations"])
-        finish_index(db)
-        print("Places per city:",db.execute("SELECT city,count(*) FROM places GROUP BY city").fetchall())
-        print("Map geometries:",db.execute("SELECT count(*) FROM features").fetchone())
-        db.close()
-        with dbfile.open("rb") as src, open(args.output,"wb") as raw, gzip.GzipFile(fileobj=raw,mode="wb",mtime=0,filename="") as out:
-            shutil.copyfileobj(src,out)
+        dbfile = Path(tmp) / "cities.sqlite"
+        with closing(sqlite3.connect(dbfile)) as db:
+            setup(db)
+            handler = make_handler(db, cities)
+            handler.apply_file(pbf, locations=True, idx="flex_mem")
+            handler.finish_relations()
+            add_stations(handler, json.loads(stations.read_bytes())["stations"])
+            finish_index(db)
+            print("Places per city:", db.execute("SELECT city,count(*) FROM places GROUP BY city").fetchall())
+            print("Map geometries:", db.execute("SELECT count(*) FROM features").fetchone())
+        write_archive(dbfile, output)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--reindex", type=Path, metavar="cities.sqlite.gz",
+                        help="upgrade the indexes and statistics in an existing archive in place")
+    parser.add_argument("pbf", nargs="?")
+    parser.add_argument("stations", type=Path, nargs="?")
+    parser.add_argument("output", type=Path, nargs="?")
+    args = parser.parse_args()
+    if args.reindex is not None:
+        if any((args.pbf, args.stations, args.output)):
+            parser.error("--reindex cannot be combined with pbf stations output")
+        reindex(args.reindex)
+    else:
+        if not all((args.pbf, args.stations, args.output)):
+            parser.error("provide pbf stations output, or --reindex cities.sqlite.gz")
+        build(args.pbf, args.stations, args.output)
