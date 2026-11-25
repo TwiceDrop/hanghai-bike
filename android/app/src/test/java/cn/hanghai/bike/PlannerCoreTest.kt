@@ -40,6 +40,19 @@ class PlannerCoreTest {
     }
 
     @Test
+    fun expiryRequiresTheCurrentRentalAndDoesNotDependOnWarningDelivery() {
+        val timer = RideTimerSnapshot(12_000L, 50_000L, 55)
+        val end = timer.startedElapsedMs + 55 * 60_000L
+        for (notified in listOf(false, true)) {
+            val current = timer.copy(notified = notified)
+            assertFalse(current.acceptsExpiry(current.startedElapsedMs, end - 1))
+            assertTrue(current.acceptsExpiry(current.startedElapsedMs, end))
+            assertTrue(current.acceptsExpiry(current.startedElapsedMs, end + 10_000))
+            assertFalse(current.acceptsExpiry(current.startedElapsedMs - 1, end))
+        }
+    }
+
+    @Test
     fun rentalCountdownFormatsRemainingAndOverdueDurations() {
         val timer = RideTimerSnapshot(12_000L, 50_000L, 55)
         val limit = timer.startedElapsedMs + 55 * 60_000L
@@ -92,9 +105,11 @@ class PlannerCoreTest {
                 ride.copy(mode = TravelMode.Transfer),
                 ride.copy(to = station.copy(name = "乙站")),
             )
-        assertEquals("乙站", RelayProgress(0).nextRentalTarget(legs, "甲站"))
-        assertEquals("乙站", RelayProgress(2).nextRentalTarget(legs, "甲站"))
-        assertEquals("甲站", RelayProgress().nextRentalTarget(emptyList(), "甲站"))
+        assertEquals(listOf("乙站"), RelayProgress(0).followingRentalTargets(legs, "甲站"))
+        assertEquals(listOf("乙站"), RelayProgress(2).followingRentalTargets(legs, "甲站"))
+        assertTrue(RelayProgress().followingRentalTargets(emptyList(), "甲站").isEmpty())
+        assertEquals(listOf("乙站", "甲站"), RelayProgress().followingRentalTargets(legs + ride, "甲站"))
+        assertTrue(RelayProgress(completedLegs = setOf(2)).followingRentalTargets(legs, "甲站").isEmpty())
     }
 
     @Test
@@ -727,7 +742,8 @@ class PlannerCoreTest {
     fun hyperIslandPayloadBuildsValidCountdownAndEscapesText() {
         assertEquals("已超时", shortIslandChipText(-1_000L, due = true))
         assertEquals("快还车", shortIslandChipText(180_000L, due = true))
-        assertEquals("剩15分", shortIslandChipText(14 * 60_000L + 1_000L, due = false))
+        assertEquals("已超时", shortIslandChipText(0L, due = true))
+        assertNull(shortIslandChipText(14 * 60_000L + 1_000L, due = false))
 
         val countdown =
             buildHyperIslandParamJson(
@@ -785,6 +801,24 @@ class PlannerCoreTest {
         assertTrue(padded.east > first.bounds().east)
         assertTrue(padded.south < first.bounds().south)
         assertTrue(padded.north > first.bounds().north)
+    }
+
+    @Test
+    fun streetTilesCoverTheWholePickerAtTheSameZoomAsTheHomeMap() {
+        val width = 2_000.0
+        for (height in listOf(190, 350, 800)) {
+            for (lon in listOf(120.20, 120.201, 120.206)) {
+                val dx = width / (2 * METRES_PER_LON)
+                val dy = width * height / (360 * 2 * METRES_PER_LAT)
+                val view = GeoBounds(lon - dx, 30.25 - dy, lon + dx, 30.25 + dy)
+                val keys = visibleTileKeys(view, width, detail = 3, dark = false)
+                assertTrue(keys.size in 1..24)
+                assertEquals(keys.size, keys.toSet().size)
+                assertEquals(keys.map { it.tx }.distinct().size * keys.map { it.ty }.distinct().size, keys.size)
+                assertTrue(keys.first().bounds().contains(GeoPoint(view.west, view.south)))
+                assertTrue(keys.last().bounds().contains(GeoPoint(view.east, view.north)))
+            }
+        }
     }
 
     @Test

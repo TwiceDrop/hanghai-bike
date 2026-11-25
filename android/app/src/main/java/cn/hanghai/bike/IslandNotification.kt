@@ -7,20 +7,18 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import kotlin.math.ceil
 
 internal enum class IslandCountdownMode(val statusHint: String) {
-    XiaomiFocusIsland("已开启通知栏与小米超级岛倒计时"),
-    AndroidLiveUpdate("已开启系统实况倒计时"),
+    XiaomiFocusIsland("已请求小米超级岛显示倒计时"),
+    AndroidLiveUpdate("已请求系统实况显示倒计时"),
     StandardOngoing("已开启通知栏实时倒计时"),
-    Disabled("未授权通知，仅在应用内显示计时"),
+    Disabled("实况通知已关闭，应用内计时继续"),
 }
 
-internal fun shortIslandChipText(remainingMs: Long, due: Boolean): String {
-    if (remainingMs < 0) return "已超时"
+internal fun shortIslandChipText(remainingMs: Long, due: Boolean): String? {
+    if (remainingMs <= 0) return "已超时"
     if (due) return "快还车"
-    val mins = ceil(remainingMs / 60_000.0).toInt().coerceAtLeast(1)
-    return "剩${mins}分"
+    return null
 }
 
 internal fun jsonEscape(value: String): String =
@@ -50,7 +48,7 @@ internal fun buildHyperIslandParamJson(
     nowWallMs: Long,
     enableFloat: Boolean,
 ): String {
-    val timerType = if (timerWhenWallMs >= nowWallMs) -1 else 1
+    val timerType = if (timerWhenWallMs > nowWallMs) -1 else 1
     val safeTotal = timerTotalMs.coerceAtLeast(1L)
     val tTitle = jsonEscape(title)
     val tSub = jsonEscape(subtitle)
@@ -90,21 +88,11 @@ internal fun hasXiaomiFocusPermission(context: Context): Boolean =
         false
     }
 
-internal fun canPostPromotedUpdates(manager: NotificationManager?): Boolean =
+internal fun canPostPromotedUpdate(manager: NotificationManager, notification: Notification): Boolean =
     Build.VERSION.SDK_INT >= 36 &&
-        manager != null &&
-        runCatching { manager.canPostPromotedNotifications() }.getOrDefault(false)
-
-internal fun resolveIslandCountdownMode(
-    context: Context,
-    manager: NotificationManager?,
-    notificationsEnabled: Boolean,
-): IslandCountdownMode {
-    if (!notificationsEnabled) return IslandCountdownMode.Disabled
-    if (hasXiaomiFocusPermission(context)) return IslandCountdownMode.XiaomiFocusIsland
-    if (canPostPromotedUpdates(manager)) return IslandCountdownMode.AndroidLiveUpdate
-    return IslandCountdownMode.StandardOngoing
-}
+        runCatching {
+            manager.canPostPromotedNotifications() && notification.hasPromotableCharacteristics()
+        }.getOrDefault(false)
 
 internal fun attachHyperIslandExtras(
     context: Context,
@@ -130,7 +118,8 @@ internal fun attachHyperIslandExtras(
             nowWallMs = nowWallMs,
             enableFloat = enableFloat,
         )
-    val extras = Bundle().apply { putString("miui.focus.param", json) }
-    builder.addExtras(pics)
-    builder.addExtras(extras)
+    builder.addExtras(Bundle().apply {
+        putString("miui.focus.param", json)
+        putBundle("miui.focus.pics", pics)
+    })
 }

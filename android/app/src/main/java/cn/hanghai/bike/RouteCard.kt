@@ -52,13 +52,13 @@ internal data class RelayProgress(
     val activeLeg: Int? = null,
     val completedLegs: Set<Int> = emptySet(),
 ) {
-    fun nextRentalTarget(legs: List<JourneyLeg>, oldTarget: String?): String? {
-        val focus = relayFocus(legs.size, activeLeg, completedLegs) ?: return oldTarget
+    fun followingRentalTargets(legs: List<JourneyLeg>, oldTarget: String?): List<String> {
+        val focus = relayFocus(legs.size, activeLeg, completedLegs) ?: return emptyList()
         val targets =
             (focus until legs.size)
                 .filter { it !in completedLegs && legs[it].mode == TravelMode.Ride }
                 .map { legs[it].to.name }
-        return targets.getOrNull(targets.indexOf(oldTarget) + 1) ?: oldTarget
+        return targets.drop(targets.indexOf(oldTarget) + 1)
     }
 
     fun complete(index: Int, count: Int): RelayProgress {

@@ -315,17 +315,23 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     var destination by rememberSaveable(stateSaver = PlaceSaver) { mutableStateOf<Place?>(null) }
     val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
     var cityMap by remember(data) { mutableStateOf(data.mapLoaded) }
+    var mapFailed by remember(data) { mutableStateOf(false) }
+    var mapAttempt by remember(data) { mutableIntStateOf(0) }
+    fun retryMapLoad() {
+        mapFailed = false
+        mapAttempt++
+    }
+    LaunchedEffect(data, mapAttempt) {
+        try {
+            cityMap = data.awaitMap()
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            android.util.Log.w("HangHaiBike", "Could not open offline city map", e)
+            mapFailed = true
+        }
+    }
     LaunchedEffect(data) {
         coroutineScope {
-            launch(Dispatchers.IO) {
-                try {
-                    val opened = data.awaitMap()
-                    withContext(Dispatchers.Main) { cityMap = opened }
-                } catch (e: Exception) {
-                    if (e is kotlinx.coroutines.CancellationException) throw e
-                    android.util.Log.w("HangHaiBike", "Could not open offline city map in advance", e)
-                }
-            }
             for (name in listOf("network.bin", "streets.walkmap")) {
                 launch(Dispatchers.IO) {
                     try {
@@ -375,26 +381,41 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     val timerStore = remember(appContext) { RideTimerStore(appContext) }
     var timer by remember(timerStore) { mutableStateOf<RideTimerSnapshot?>(null) }
     var islandMode by remember { mutableStateOf(IslandCountdownMode.Disabled) }
+    var remindersEnabled by remember { mutableStateOf(false) }
+    fun refreshChannels() {
+        islandMode = timerStore.islandMode
+        remindersEnabled = timerStore.remindersEnabled()
+    }
     fun refreshTimer() {
         timer = timerStore.restore()
-        if (timer != null) islandMode = timerStore.islandMode()
+        if (timer != null) refreshChannels()
     }
     LifecycleResumeEffect(timerStore) {
         refreshTimer()
-        onPauseOrDispose {}
+        val stopObserving = timerStore.observeRentalChanges { timer = it }
+        onPauseOrDispose { stopObserving() }
     }
     val notificationPermission =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
             refreshTimer()
         }
     fun startTimer(target: String?) {
-        timer = timerStore.start(rentalTiming.rideLimitMinutes, target)
-        islandMode = timerStore.islandMode()
+        val following = relay.followingRentalTargets(plan?.legs.orEmpty(), target)
+        timer = timerStore.start(rentalTiming.rideLimitMinutes, target, following)
+        refreshChannels()
         if (
             Build.VERSION.SDK_INT >= 33 &&
                 context.checkSelfPermission(POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         )
             notificationPermission.launch(POST_NOTIFICATIONS)
+    }
+    LaunchedEffect(plan, relay) {
+        val running = timer
+        if (plan != null && running != null) {
+            timerStore.updateFollowingTargets(
+                relay.followingRentalTargets(plan.legs, running.targetStation)
+            )
+        }
     }
     var retry by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     val failedFares =
@@ -468,11 +489,13 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             if (endpoint == null) peek = place else update(endpoint, place)
         }
     }
-    LaunchedEffect(tapped) {
+    LaunchedEffect(tapped, cityMap, mapFailed) {
         val point = tapped ?: return@LaunchedEffect
+        val map = cityMap
+        if (map == null && !mapFailed) return@LaunchedEffect
         val name =
             try {
-                withContext(Dispatchers.IO) { data.awaitMap().nameAt(point) }
+                withContext(Dispatchers.IO) { map?.nameAt(point) }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 null
@@ -581,6 +604,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
 
         Column(Modifier.widthIn(max = 650.dp).fillMaxSize().padding(horizontal = 15.dp)) {
             HomeHeader { showingSources = true }
+            if (mapFailed) MapLoadRetry(::retryMapLoad)
             PerformanceControls(showingPerformance) { showingPerformance = it }
             AnimatedVisibility(
                 visible = timer != null,
@@ -591,11 +615,11 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                     RideTimerBar(
                         timer = running,
                         islandMode = islandMode,
+                        remindersEnabled = remindersEnabled,
                         onRefresh = ::refreshTimer,
                         onReset = {
-                            val target =
-                                relay.nextRentalTarget(plan?.legs.orEmpty(), running.targetStation)
-                            timer = timerStore.reset(rentalTiming.rideLimitMinutes, target)
+                            timer = timerStore.reset(running, rentalTiming.rideLimitMinutes)
+                            refreshChannels()
                         },
                         onStop = {
                             timerStore.stop()
@@ -832,6 +856,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                 picking = which
             },
             { update(which, it) },
+            if (mapFailed) ::retryMapLoad else null,
         )
     }
     if (showingSources)

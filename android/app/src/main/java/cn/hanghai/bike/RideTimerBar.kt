@@ -36,6 +36,7 @@ import kotlinx.coroutines.delay
 internal fun RideTimerBar(
     timer: RideTimerSnapshot,
     islandMode: IslandCountdownMode,
+    remindersEnabled: Boolean,
     onRefresh: () -> Unit,
     onReset: () -> Unit,
     onStop: () -> Unit,
@@ -43,10 +44,10 @@ internal fun RideTimerBar(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val refresh by rememberUpdatedState(onRefresh)
     var now by remember(timer) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    val notificationsEnabled = islandMode != IslandCountdownMode.Disabled
-    LaunchedEffect(timer, lifecycle, notificationsEnabled) {
+    LaunchedEffect(timer, lifecycle, remindersEnabled) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            var checkedReminder = timer.notified || !notificationsEnabled
+            var checkedReminder = timer.notified || !remindersEnabled
+            var checkedExpiry = timer.remainingLimitMs(SystemClock.elapsedRealtime()) <= 0
             while (true) {
                 now = SystemClock.elapsedRealtime()
                 if (!timer.isValidForClock(now, System.currentTimeMillis())) {
@@ -56,6 +57,10 @@ internal fun RideTimerBar(
                 val elapsed = now - timer.startedElapsedMs
                 if (!checkedReminder && timer.reminderDue(now)) {
                     checkedReminder = true
+                    refresh()
+                }
+                if (!checkedExpiry && timer.remainingLimitMs(now) <= 0) {
+                    checkedExpiry = true
                     refresh()
                 }
                 delay(1000L - elapsed % 1000L)
@@ -79,7 +84,7 @@ internal fun RideTimerBar(
                 Column {
                     Text(
                         when {
-                            remaining < 0 -> "免费还车 · 已超时"
+                            remaining <= 0 -> "免费还车 · 已超时"
                             due -> "请准备还车 · 剩余"
                             else -> "免费还车 · 剩余"
                         },

@@ -504,7 +504,7 @@ internal fun RouteMap(
                 val cachedLabels = labelCache.get(key)
                 val cachedTiles = wanted.mapNotNull(tileCache::get)
                 if (cachedTiles.size == wanted.size && cachedLabels != null) {
-                    scene = StreetScene(streetZoomBand(widthMetres), cachedTiles, cachedLabels)
+                    scene = StreetScene(cachedTiles, cachedLabels)
                     return@collectLatest
                 }
                 delay(80)
@@ -530,8 +530,10 @@ internal fun RouteMap(
                         coroutineScope {
                             decoded.map { (tileKey, vectors) ->
                                 async(Dispatchers.Default) {
-                                    measureHome(HomeWork.Layer) {
-                                        MapLayer.rasterizeTile(tileKey, vectors, density)
+                                    runInterruptible {
+                                        measureHome(HomeWork.Layer) {
+                                            MapLayer.rasterizeTile(tileKey, vectors, density)
+                                        }
                                     }
                                 }
                             }.awaitAll()
@@ -540,8 +542,7 @@ internal fun RouteMap(
                 }
                 scene =
                     StreetScene(
-                        streetZoomBand(widthMetres),
-                        wanted.mapNotNull(tileCache::get),
+                        wanted.map { checkNotNull(tileCache.get(it)) },
                         labels,
                     )
             }
@@ -653,30 +654,7 @@ internal fun RouteMap(
                 drawRect(if (dark) Color(0xFF202B26) else Color(0xFFE9EFE4))
                 val view = camera.bounds(size)
                 val currentScene = scene?.takeIf { camera.widthMetres < 18_000 }
-                val activeTiles =
-                    currentScene
-                        ?.tiles
-                        ?.filter {
-                            it.bounds.east >= view.west &&
-                                it.bounds.west <= view.east &&
-                                it.bounds.north >= view.south &&
-                                it.bounds.south <= view.north
-                        }
-                        .orEmpty()
-                val covered =
-                    currentScene != null &&
-                        activeTiles.isNotEmpty() &&
-                        currentScene.zoomBand == streetZoomBand(camera.widthMetres) &&
-                        visibleTileKeys(
-                                view,
-                                camera.widthMetres,
-                                streetDetailForWidth(camera.widthMetres),
-                                dark,
-                            )
-                            .let { wanted ->
-                                wanted.isNotEmpty() &&
-                                    wanted.all { req -> activeTiles.any { it.key == req } }
-                            }
+                val covered = currentScene?.covers(view) == true
                 if (!covered)
                     overviewImage?.let { image ->
                         val corner =
@@ -693,9 +671,12 @@ internal fun RouteMap(
                                 ),
                         )
                     }
-                if (activeTiles.isNotEmpty()) {
+                if (currentScene != null) {
                     measureHome(HomeWork.Streets) {
-                        for (tile in activeTiles) {
+                        for (tile in currentScene.tiles) {
+                            if (tile.bounds.east < view.west || tile.bounds.west > view.east ||
+                                tile.bounds.north < view.south || tile.bounds.south > view.north
+                            ) continue
                             val tl =
                                 camera.offset(GeoPoint(tile.bounds.west, tile.bounds.north), size)
                             val br =

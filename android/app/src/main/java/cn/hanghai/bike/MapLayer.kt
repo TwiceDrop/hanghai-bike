@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.pow
@@ -68,7 +69,16 @@ internal fun visibleTileKeys(
     dark: Boolean,
 ): List<StreetTileKey> {
     if (widthMetres >= 18_000) return emptyList()
-    val band = streetZoomBand(widthMetres)
+    // Pick a grid that fits even when panning straddles an extra row or column.
+    var band = streetZoomBand(widthMetres)
+    val width = (view.east - view.west) * METRES_PER_LON
+    val height = (view.north - view.south) * METRES_PER_LAT
+    if (!width.isFinite() || !height.isFinite() || width < 0 || height < 0) return emptyList()
+    while (true) {
+        val span = streetTileWorldMetres(band)
+        if ((ceil(width / span) + 1) * (ceil(height / span) + 1) <= 24) break
+        band++
+    }
     val span = streetTileWorldMetres(band)
     val dLon = span / METRES_PER_LON
     val dLat = span / METRES_PER_LAT
@@ -78,7 +88,7 @@ internal fun visibleTileKeys(
     val maxY = floor(view.north / dLat).toInt()
     val cols = (maxX - minX + 1).coerceAtLeast(0)
     val rows = (maxY - minY + 1).coerceAtLeast(0)
-    if (cols == 0 || rows == 0 || cols.toLong() * rows > 24L) return emptyList()
+    if (cols == 0 || rows == 0) return emptyList()
     return buildList(cols * rows) {
         for (ty in minY..maxY) for (tx in minX..maxX) add(StreetTileKey(tx, ty, band, detail, dark))
     }
@@ -215,7 +225,14 @@ internal class StreetTile(
 )
 
 internal class StreetScene(
-    val zoomBand: Int,
     val tiles: List<StreetTile>,
     val labels: List<MapPlace>,
-)
+) {
+    // visibleTileKeys emits the complete rectangle from south-west to north-east.
+    fun covers(view: GeoBounds): Boolean {
+        val sw = tiles.first().bounds
+        val ne = tiles.last().bounds
+        return sw.west <= view.west && sw.south <= view.south &&
+            ne.east >= view.east && ne.north >= view.north
+    }
+}
