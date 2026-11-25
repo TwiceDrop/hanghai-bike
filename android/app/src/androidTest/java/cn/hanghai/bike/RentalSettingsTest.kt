@@ -102,6 +102,7 @@ class RentalSettingsTest {
                     .fetchSemanticsNodes()
                     .isNotEmpty()
             }
+            ui.onNodeWithText("重选方案", substring = true).performScrollTo().performClick()
             two.assertIsSelected()
             ui.activityRule.scenario.recreate()
             waitText("换车上限 31 分钟")

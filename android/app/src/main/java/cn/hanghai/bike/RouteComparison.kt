@@ -1,5 +1,12 @@
 package cn.hanghai.bike
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -12,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -62,30 +70,41 @@ internal fun RouteComparison(
     onSelect: (Int) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), color = colors.surface) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+    Surface(
+        Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.65f)),
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("方案对比", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "方案对比",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
                 TextButton(onClick = onToggle) { Text(if (expanded) "收起表格" else "展开表格") }
             }
             Row(
                 Modifier.fillMaxWidth().selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 for (order in RouteSort.entries) {
                     val active = order == sort
                     Box(
                         Modifier.weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
                             .background(
-                                if (active) colors.primary else colors.surfaceContainerHigh,
-                                RoundedCornerShape(12.dp),
+                                if (active) colors.primary else colors.surfaceContainerLow,
+                                RoundedCornerShape(10.dp),
                             )
                             .selectable(
                                 selected = active,
                                 role = Role.Tab,
                                 onClick = { onSort(order) },
                             )
-                            .heightIn(min = 46.dp),
+                            .heightIn(min = 40.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -97,77 +116,83 @@ internal fun RouteComparison(
                     }
                 }
             }
-            if (expanded) {
-                val ordered = remember(plans, sort) { sortedJourneys(plans.values, sort) }
-                val status =
-                    when {
-                        pending -> "正在计算方案…"
-                        ordered.isEmpty() -> "暂无可比较的方案"
-                        else -> "共 ${ordered.size} 个方案 · 横滑看更多，点一行看路线"
-                    }
-                Text(
-                    status,
-                    Modifier.padding(vertical = 8.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.onSurfaceVariant,
-                )
-                if (ordered.isNotEmpty()) {
-                    Column(
-                        Modifier.horizontalScroll(rememberScrollState())
-                            .width(
-                                ComparisonField.entries.fold(0.dp) { total, field ->
-                                    total + field.width
-                                }
-                            )
-                            .selectableGroup()
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            for (field in ComparisonField.entries) Text(
-                                field.title,
-                                Modifier.width(field.width)
-                                    .padding(horizontal = 6.dp, vertical = 8.dp),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.onSurfaceVariant,
-                            )
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(tween(220)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(200)) + fadeOut(tween(150)),
+            ) {
+                Column {
+                    val ordered = remember(plans, sort) { sortedJourneys(plans.values, sort) }
+                    val status =
+                        when {
+                            pending -> "正在计算方案…"
+                            ordered.isEmpty() -> "暂无可比较的方案"
+                            else -> "共 ${ordered.size} 个方案 · 横滑看更多，点一行选定并聚焦路线"
                         }
-                        for (route in ordered) {
-                            val values =
-                                remember(route) { ComparisonField.entries.map { it.format(route) } }
-                            val active = route.fare == selectedFare
-                            HorizontalDivider(color = colors.outlineVariant)
-                            Row(
-                                Modifier.background(
-                                        if (active) colors.primaryContainer else colors.surface
-                                    )
-                                    .selectable(
-                                        selected = active,
-                                        role = Role.RadioButton,
-                                        onClick = { onSelect(route.fare) },
-                                    )
-                                    .semantics {
-                                        contentDescription =
-                                            ComparisonField.entries.zip(values).joinToString("，") {
-                                                (field, value) ->
-                                                field.title + value
-                                            }
+                    Text(
+                        status,
+                        Modifier.padding(vertical = 8.dp),
+                        style = tabularStyle(MaterialTheme.typography.labelMedium),
+                        color = colors.onSurfaceVariant,
+                    )
+                    if (ordered.isNotEmpty()) {
+                        Column(
+                            Modifier.horizontalScroll(rememberScrollState())
+                                .width(
+                                    ComparisonField.entries.fold(0.dp) { total, field ->
+                                        total + field.width
                                     }
-                                    .heightIn(min = 44.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                ComparisonField.entries.forEachIndexed { index, field ->
-                                    Text(
-                                        values[index],
-                                        Modifier.width(field.width)
-                                            .padding(6.dp)
-                                            .clearAndSetSemantics {},
-                                        color =
-                                            if (active) colors.onPrimaryContainer
-                                            else colors.onSurface,
-                                        fontWeight =
-                                            if (field == ComparisonField.Fare) FontWeight.SemiBold
-                                            else FontWeight.Normal,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
+                                )
+                                .selectableGroup()
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                for (field in ComparisonField.entries) Text(
+                                    field.title,
+                                    Modifier.width(field.width)
+                                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                            for (route in ordered) {
+                                val values =
+                                    remember(route) { ComparisonField.entries.map { it.format(route) } }
+                                val active = route.fare == selectedFare
+                                HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.55f))
+                                Row(
+                                    Modifier.background(
+                                            if (active) colors.primaryContainer else colors.surface
+                                        )
+                                        .selectable(
+                                            selected = active,
+                                            role = Role.RadioButton,
+                                            onClick = { onSelect(route.fare) },
+                                        )
+                                        .semantics {
+                                            contentDescription =
+                                                ComparisonField.entries.zip(values).joinToString("，") {
+                                                    (field, value) ->
+                                                    field.title + value
+                                                }
+                                        }
+                                        .heightIn(min = 44.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    ComparisonField.entries.forEachIndexed { index, field ->
+                                        Text(
+                                            values[index],
+                                            Modifier.width(field.width)
+                                                .padding(6.dp)
+                                                .clearAndSetSemantics {},
+                                            color =
+                                                if (active) colors.onPrimaryContainer
+                                                else colors.onSurface,
+                                            fontWeight =
+                                                if (field == ComparisonField.Fare) FontWeight.SemiBold
+                                                else FontWeight.Normal,
+                                            style = tabularStyle(MaterialTheme.typography.bodyMedium),
+                                        )
+                                    }
                                 }
                             }
                         }

@@ -690,4 +690,35 @@ class PlannerCoreTest {
         assertEquals("1号线", legModeTag(rail))
         assertEquals("5站", legShortSpan(rail, RidePace.Standard))
     }
+
+    @Test
+    fun routeMapAutoHidesStationsForFocusedTripUnlessOverriddenOrPicking() {
+        assertTrue(shouldShowAllStations(hasBothEndpoints = false, picking = null, showStationsOverride = null))
+        assertFalse(shouldShowAllStations(hasBothEndpoints = true, picking = null, showStationsOverride = null))
+        assertTrue(shouldShowAllStations(hasBothEndpoints = true, picking = "起点", showStationsOverride = null))
+        assertTrue(shouldShowAllStations(hasBothEndpoints = true, picking = null, showStationsOverride = true))
+        assertFalse(shouldShowAllStations(hasBothEndpoints = true, picking = null, showStationsOverride = false))
+    }
+
+    @Test
+    fun dimmedRouteLegsStayOpaqueAndDesaturatedWhileBoundsCoverAllPoints() {
+        val focused = routeLegStrokeColor(HangzhouGreen, focused = true, dark = false)
+        val dimmedLight = routeLegStrokeColor(HangzhouGreen, focused = false, dark = false)
+        val dimmedDark = routeLegStrokeColor(HangzhouGreen, focused = false, dark = true)
+        assertEquals(HangzhouGreen, focused)
+        assertNotEquals(HangzhouGreen, dimmedLight)
+        assertNotEquals(HangzhouGreen, dimmedDark)
+        assertEquals(1f, dimmedLight.alpha, 1e-4f)
+        assertEquals(1f, dimmedDark.alpha, 1e-4f)
+
+        val a = Place(GeoPoint(120.20, 30.25), "A")
+        val mid = GeoPoint(120.23, 30.29)
+        val b = Place(GeoPoint(120.25, 30.27), "B")
+        val leg = JourneyLeg(a, b, TravelMode.Ride, RidePath(listOf(a.point, mid, b.point), 4000.0))
+        val bounds = legGeoBounds(leg)
+        assertEquals(120.20, bounds.west, 1e-6)
+        assertEquals(120.25, bounds.east, 1e-6)
+        assertEquals(30.25, bounds.south, 1e-6)
+        assertEquals(30.29, bounds.north, 1e-6)
+    }
 }

@@ -4,6 +4,18 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -217,12 +229,13 @@ internal fun HorizontalTransitProgress(
             legs.forEachIndexed { index, leg ->
                 val stage = legStage(index, focusIndex, completedLegs)
                 val accent = legAccentColor(leg, dark)
-                val barColor =
+                val targetColor =
                     when (stage) {
                         LegStage.Completed -> accent.copy(alpha = 0.32f)
                         LegStage.Current -> accent
                         LegStage.Upcoming -> accent.copy(alpha = 0.18f)
                     }
+                val barColor by animateColorAsState(targetColor, tween(200), label = "bar$index")
                 Box(
                     Modifier.weight(weights[index])
                         .fillMaxHeight()
@@ -530,195 +543,223 @@ internal fun ActiveLegHeroCard(
 ) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
-    if (focusIndex == null) {
+    AnimatedContent(
+        targetState = focusIndex,
+        transitionSpec = {
+            val from = initialState
+            val to = targetState
+            when {
+                from != null && to != null && to > from ->
+                    (slideInHorizontally(tween(220)) { it / 5 } + fadeIn(tween(200)))
+                        .togetherWith(slideOutHorizontally(tween(180)) { -it / 5 } + fadeOut(tween(150)))
+                from != null && to != null && to < from ->
+                    (slideInHorizontally(tween(220)) { -it / 5 } + fadeIn(tween(200)))
+                        .togetherWith(slideOutHorizontally(tween(180)) { it / 5 } + fadeOut(tween(150)))
+                else -> fadeIn(tween(200)).togetherWith(fadeOut(tween(160)))
+            }.using(SizeTransform(clip = false))
+        },
+        label = "activeLegHero",
+    ) { targetFocus ->
+        if (targetFocus == null) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = colors.primaryContainer.copy(alpha = if (dark) 0.35f else 0.5f),
+                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.28f)),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            "本行程已全部完成",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            "已完成全部 ${plan.legs.size} 段接力",
+                            style = tabularStyle(MaterialTheme.typography.bodySmall),
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(onClick = onRestartRelay) { Text("重新开始") }
+                }
+            }
+            return@AnimatedContent
+        }
+
+        val leg = plan.legs[targetFocus]
+        val accent = legAccentColor(leg, dark)
+        val prevLeg = plan.legs.getOrNull(targetFocus - 1)
+        val borrowId =
+            remember(leg, prevLeg, transferIds) {
+                leg.from.stationId?.takeIf {
+                    leg.mode == TravelMode.Ride &&
+                        it !in transferIds &&
+                        prevLeg?.renewAfter != true
+                }
+            }
+        val renewalId =
+            remember(leg, transferIds) {
+                leg.to.stationId?.takeIf {
+                    leg.mode == TravelMode.Ride && leg.renewAfter && it !in transferIds
+                }
+            }
+        val returnId =
+            remember(plan, transferIds) {
+                plan.returnStation.id.takeIf {
+                    plan.legs.any { it.mode == TravelMode.Ride } && it !in transferIds
+                }
+            }
+        val hasRecovery = borrowId != null || renewalId != null || returnId != null
+        var showRecovery by remember(plan, targetFocus) { mutableStateOf(false) }
+
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
-            color = colors.primaryContainer.copy(alpha = if (dark) 0.35f else 0.5f),
-            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.28f)),
+            color = colors.surfaceContainerLow,
+            border = BorderStroke(1.dp, accent.copy(alpha = 0.32f)),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        "本行程已全部完成",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        "已完成全部 ${plan.legs.size} 段接力",
-                        style = tabularStyle(MaterialTheme.typography.bodySmall),
-                        color = colors.onSurfaceVariant,
-                    )
-                }
-                TextButton(onClick = onRestartRelay) { Text("重新开始") }
-            }
-        }
-        return
-    }
-
-    val leg = plan.legs[focusIndex]
-    val accent = legAccentColor(leg, dark)
-    val prevLeg = plan.legs.getOrNull(focusIndex - 1)
-    val borrowId =
-        leg.from.stationId?.takeIf {
-            leg.mode == TravelMode.Ride &&
-                it !in transferIds &&
-                prevLeg?.renewAfter != true
-        }
-    val renewalId =
-        leg.to.stationId?.takeIf {
-            leg.mode == TravelMode.Ride && leg.renewAfter && it !in transferIds
-        }
-    val returnId =
-        plan.returnStation.id.takeIf {
-            plan.legs.any { it.mode == TravelMode.Ride } && it !in transferIds
-        }
-    val hasRecovery = borrowId != null || renewalId != null || returnId != null
-    var showRecovery by remember(plan, focusIndex) { mutableStateOf(false) }
-
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = colors.surfaceContainerLow,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.32f)),
-    ) {
-        Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-            Box(modifier = Modifier.width(4.dp).fillMaxHeight().background(accent))
-            Column(
-                modifier = Modifier.weight(1f).padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+            Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                Box(modifier = Modifier.width(4.dp).fillMaxHeight().background(accent))
+                Column(
+                    modifier = Modifier.weight(1f).padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    StationBadge(
-                        text = "第 ${focusIndex + 1}/${plan.legs.size} 段 · ${legModeTag(leg)}",
-                        accent = accent,
-                    )
-                    val minutes = ceil(leg.estimatedMinutes(plan.rentalTiming.pace)).toInt()
-                    val estimate = if (leg.path.straightLine) "粗估" else ""
-                    StationBadge(
-                        text = "$estimate${minutes}分 · ${formatDistance(leg.path.metres)}",
-                        accent = colors.onSurfaceVariant,
-                    )
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        itemVerticalAlignment = Alignment.CenterVertically,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        for ((prefix, place) in listOf("从" to leg.from, "→" to leg.to)) {
-                            Text("$prefix ${place.name}", style = tabularStyle(MaterialTheme.typography.titleMedium))
-                            catalogById[place.stationId]?.number?.takeIf(String::isNotBlank)?.let { number ->
-                                StationBadge(number, colors.onSurfaceVariant, onClick = { copyStationCode(context, number) })
-                            }
-                        }
-                    }
-                    leg.train?.let { train ->
-                        StationBadge("往${train.direction}方向 · ${train.stops}站", accent)
-                    }
-                    if (leg.renewAfter) StationBadge("需换借", accent)
-                    if (leg.mode == TravelMode.Ride && leg.path.needsRenewal(plan.rentalTiming)) {
-                        Text(
-                            text =
-                                "本段预计超过设定的 ${plan.rentalTiming.rideLimitMinutes} 分钟，沿线未找到能在上限内到达的换车点。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.error,
+                        StationBadge(
+                            text = "第 ${targetFocus + 1}/${plan.legs.size} 段 · ${legModeTag(leg)}",
+                            accent = accent,
+                        )
+                        val minutes = ceil(leg.estimatedMinutes(plan.rentalTiming.pace)).toInt()
+                        val estimate = if (leg.path.straightLine) "粗估" else ""
+                        StationBadge(
+                            text = "$estimate${minutes}分 · ${formatDistance(leg.path.metres)}",
+                            accent = colors.onSurfaceVariant,
                         )
                     }
-                }
 
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (leg.mode.amapMode != null) {
-                        Button(
-                            onClick = {
-                                onSelectLeg(focusIndex)
-                                openNavigation(leg)
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = colors.surface),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("高德导航本段", fontWeight = FontWeight.SemiBold)
+                            for ((prefix, place) in listOf("从" to leg.from, "→" to leg.to)) {
+                                Text("$prefix ${place.name}", style = tabularStyle(MaterialTheme.typography.titleMedium))
+                                catalogById[place.stationId]?.number?.takeIf(String::isNotBlank)?.let { number ->
+                                    StationBadge(number, colors.onSurfaceVariant, onClick = { copyStationCode(context, number) })
+                                }
+                            }
+                        }
+                        leg.train?.let { train ->
+                            StationBadge("往${train.direction}方向 · ${train.stops}站", accent)
+                        }
+                        if (leg.renewAfter) StationBadge("需换借", accent)
+                        if (leg.mode == TravelMode.Ride && leg.path.needsRenewal(plan.rentalTiming)) {
+                            Text(
+                                text =
+                                    "本段预计超过设定的 ${plan.rentalTiming.rideLimitMinutes} 分钟，沿线未找到能在上限内到达的换车点。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.error,
+                            )
                         }
                     }
-                    if (leg.mode == TravelMode.Ride && !timerActive) {
-                        FilledTonalButton(
-                            onClick = {
-                                onSelectLeg(focusIndex)
-                                onStartTimer(leg.to.name)
-                            },
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (leg.mode.amapMode != null) {
+                            Button(
+                                onClick = {
+                                    onSelectLeg(targetFocus)
+                                    openNavigation(leg)
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = colors.surface),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            ) {
+                                Text("高德导航本段", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        if (leg.mode == TravelMode.Ride && !timerActive) {
+                            FilledTonalButton(
+                                onClick = {
+                                    onSelectLeg(targetFocus)
+                                    onStartTimer(leg.to.name)
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            ) {
+                                Text("开始免费计时")
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { onCompleteLeg(targetFocus) },
                             shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         ) {
-                            Text("开始免费计时")
+                            Text("✓ 下一段")
                         }
                     }
-                    OutlinedButton(
-                        onClick = { onCompleteLeg(focusIndex) },
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    ) {
-                        Text("✓ 下一段")
-                    }
-                }
 
-                if (hasRecovery) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text =
-                                if (showRecovery) "收起换站选项 ▲"
-                                else "现场没车 / 没空位？换附近站 ▾",
-                            modifier =
-                                Modifier.clip(RoundedCornerShape(6.dp))
-                                    .clickable { showRecovery = !showRecovery }
-                                    .padding(vertical = 2.dp),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.onSurfaceVariant,
-                        )
-                        if (showRecovery) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                    if (hasRecovery) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text =
+                                    if (showRecovery) "收起换站选项 ▲"
+                                    else "现场没车 / 没空位？换附近站 ▾",
+                                modifier =
+                                    Modifier.clip(RoundedCornerShape(6.dp))
+                                        .clickable { showRecovery = !showRecovery }
+                                        .padding(vertical = 2.dp),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.onSurfaceVariant,
+                            )
+                            AnimatedVisibility(
+                                visible = showRecovery,
+                                enter = expandVertically(tween(180)) + fadeIn(tween(160)),
+                                exit = shrinkVertically(tween(160)) + fadeOut(tween(140)),
                             ) {
-                                borrowId?.let { id ->
-                                    OutlinedButton(
-                                        onClick = { onAvoidStation(id) },
-                                        shape = RoundedCornerShape(8.dp),
-                                        contentPadding =
-                                            PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    ) {
-                                        Text("借车没车？换附近站", style = MaterialTheme.typography.labelMedium)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    borrowId?.let { id ->
+                                        OutlinedButton(
+                                            onClick = { onAvoidStation(id) },
+                                            shape = RoundedCornerShape(8.dp),
+                                            contentPadding =
+                                                PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        ) {
+                                            Text("借车没车？换附近站", style = MaterialTheme.typography.labelMedium)
+                                        }
                                     }
-                                }
-                                renewalId?.let { id ->
-                                    OutlinedButton(
-                                        onClick = { onAvoidStation(id) },
-                                        shape = RoundedCornerShape(8.dp),
-                                        contentPadding =
-                                            PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    ) {
-                                        Text("此处无法换车？换一点", style = MaterialTheme.typography.labelMedium)
+                                    renewalId?.let { id ->
+                                        OutlinedButton(
+                                            onClick = { onAvoidStation(id) },
+                                            shape = RoundedCornerShape(8.dp),
+                                            contentPadding =
+                                                PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        ) {
+                                            Text("此处无法换车？换一点", style = MaterialTheme.typography.labelMedium)
+                                        }
                                     }
-                                }
-                                returnId?.let { id ->
-                                    OutlinedButton(
-                                        onClick = { onAvoidStation(id) },
-                                        shape = RoundedCornerShape(8.dp),
-                                        contentPadding =
-                                            PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    ) {
-                                        Text("没空位？换附近还车", style = MaterialTheme.typography.labelMedium)
+                                    returnId?.let { id ->
+                                        OutlinedButton(
+                                            onClick = { onAvoidStation(id) },
+                                            shape = RoundedCornerShape(8.dp),
+                                            contentPadding =
+                                                PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        ) {
+                                            Text("没空位？换附近还车", style = MaterialTheme.typography.labelMedium)
+                                        }
                                     }
                                 }
                             }
