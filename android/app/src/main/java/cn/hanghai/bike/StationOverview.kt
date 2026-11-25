@@ -1,5 +1,6 @@
 package cn.hanghai.bike
 
+import androidx.compose.runtime.Stable
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.log2
@@ -10,6 +11,7 @@ import kotlin.math.pow
  * Pure-city quadtrees. Groups and their label positions are defined for the whole map at each
  * scale.
  */
+@Stable
 internal class StationOverview(stations: List<Station>) {
     val active = stations.filterNot(Station::inactive)
     val bounds = GeoBounds.enclosing(active.map(Station::point))
@@ -113,7 +115,7 @@ internal class StationOverview(stations: List<Station>) {
     class Level(labels: List<Label>) {
         private val sorted = labels.sortedBy { it.position.lon }
 
-        fun visible(view: GeoBounds): List<Label> {
+        fun visible(view: GeoBounds, displaced: MutableList<Label>? = null): List<Label> {
             var low = 0
             var high = sorted.size
             while (low < high) {
@@ -125,7 +127,11 @@ internal class StationOverview(stations: List<Station>) {
                 while (i < sorted.size) {
                     val label = sorted[i++]
                     if (label.position.lon > view.east) break
-                    if (label.position.lat in view.south..view.north) add(label)
+                    if (label.position.lat in view.south..view.north) {
+                        add(label)
+                        if (displaced != null && label.position != label.marker.centre)
+                            displaced.add(label)
+                    }
                 }
             }
         }
