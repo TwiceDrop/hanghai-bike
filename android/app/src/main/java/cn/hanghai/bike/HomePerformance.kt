@@ -197,8 +197,8 @@ internal object HomePerformance {
         private val files = PerformanceFiles(File(root, wall.toString() + "-" + started))
         private val thread = HandlerThread("首页帧采集").apply { start() }
         private val worker = Handler(thread.looper)
-        private val displays = context.getSystemService(DisplayManager::class.java)
-        private val power = context.getSystemService(PowerManager::class.java)
+        private val displays: DisplayManager? = context.getSystemService(DisplayManager::class.java)
+        private val power: PowerManager? = context.getSystemService(PowerManager::class.java)
         private var binding: Binding? = null
         private var hz = 60f
         private var failed = false
@@ -258,7 +258,7 @@ internal object HomePerformance {
             private var lastFrame = 0L
 
             fun updateRate() {
-                val rate = displays.getDisplay(id)?.refreshRate ?: return
+                val rate = displays?.getDisplay(id)?.refreshRate ?: return
                 if (rate > 0 && hz != rate) {
                     hz = rate
                     event("系统刷新率更新为 ${rate} Hz")
@@ -315,7 +315,7 @@ internal object HomePerformance {
                 b.updateRate()
                 worker.postDelayed(tick, 1000)
             }
-            displays.registerDisplayListener(b, worker)
+            displays?.registerDisplayListener(b, worker)
             target.addOnFrameMetricsAvailableListener(b, worker)
             event("首页窗口进入前台")
         }
@@ -324,7 +324,7 @@ internal object HomePerformance {
             val b = binding ?: return
             b.active = false
             b.target.removeOnFrameMetricsAvailableListener(b)
-            displays.unregisterDisplayListener(b)
+            displays?.unregisterDisplayListener(b)
             binding = null
             worker.post {
                 worker.removeCallbacks(tick)
@@ -379,7 +379,7 @@ internal object HomePerformance {
                     "Java堆MiB" to (runtime.totalMemory() - runtime.freeMemory()) / 1048576,
                     "原生堆MiB" to Debug.getNativeHeapAllocatedSize() / 1048576,
                     "累计GC" to Debug.getRuntimeStat("art.gc.gc-count"),
-                    "温控级别" to if (Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else null,
+                    "温控级别" to if (Build.VERSION.SDK_INT >= 29) power?.currentThermalStatus else null,
                 )
             if (s.count > 0) {
                 values.putAll(

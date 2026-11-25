@@ -71,7 +71,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
-private val regionalBounds = GeoBounds(118.20, 28.98, 121.15, 30.82)
+// The overview PNG is georeferenced to this rectangle. Imported points and panning
+// also cover the additional area west and north of the image.
+private val overviewBounds = GeoBounds(118.20, 28.98, 121.15, 30.82)
+internal val regionalBounds = overviewBounds.copy(west = 118.0, north = 31.0)
 
 private val scaleLengths =
     intArrayOf(5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000)
@@ -223,24 +226,44 @@ internal fun RouteMap(
                         if (nearest != null && nearest <= 15_000) here to nearest else null
                     }
         }
-    LaunchedEffect(route, picking, viewSize, routeCamera) {
-        if (route != null || picking != null) userMoved = true
-        showingNearby = false
-        camera =
-            when {
-                picking != null ->
-                    ((if (picking == "起点") origin?.point else destination?.point)
-                            ?: location
-                            ?: origin?.point
-                            ?: destination?.point)
-                        ?.let { Camera(it, 3200.0) } ?: camera
-                route != null -> routeCamera
-                else -> Camera.fit(stations.bounds, viewSize)
+    val hasViewport = viewSize.width > 0 && viewSize.height > 0
+    var initialized by remember { mutableStateOf(false) }
+    var focusedRoute by remember { mutableStateOf<Journey?>(null) }
+    var beforePick by remember { mutableStateOf<Pair<Camera, Boolean>?>(null) }
+    LaunchedEffect(hasViewport, route, picking) {
+        if (!hasViewport) return@LaunchedEffect
+        if (!initialized) {
+            camera = Camera.fit(stations.bounds, viewSize)
+            initialized = true
+        }
+        if (picking != null) {
+            if (beforePick == null) beforePick = camera to showingNearby
+            userMoved = true
+            showingNearby = false
+            val target =
+                (if (picking == "起点") origin?.point else destination?.point)
+                    ?: location
+                    ?: origin?.point
+                    ?: destination?.point
+            if (target != null) camera = Camera(target, 3200.0)
+        } else {
+            if (route != null && route != focusedRoute) {
+                camera = routeCamera
+                userMoved = true
+                showingNearby = false
+            } else {
+                beforePick?.let { (saved, nearbyLabel) ->
+                    camera = saved
+                    showingNearby = nearbyLabel
+                }
             }
+            beforePick = null
+            focusedRoute = route
+        }
     }
-    LaunchedEffect(nearby, viewSize, route, picking, routeCamera) {
+    LaunchedEffect(nearby, hasViewport, route, picking) {
         val (here, distance) = nearby ?: return@LaunchedEffect
-        if (!userMoved && route == null && picking == null && viewSize.height > 0) {
+        if (!userMoved && route == null && picking == null && hasViewport) {
             val ratio = max(1.0, viewSize.width.toDouble() / viewSize.height)
             camera = Camera(here, max(1500.0, distance * 3.5 * ratio))
             showingNearby = true
@@ -446,9 +469,9 @@ internal fun RouteMap(
                 if (!covered)
                     overviewImage?.let { image ->
                         val corner =
-                            camera.offset(GeoPoint(regionalBounds.west, regionalBounds.north), size)
+                            camera.offset(GeoPoint(overviewBounds.west, overviewBounds.north), size)
                         val other =
-                            camera.offset(GeoPoint(regionalBounds.east, regionalBounds.south), size)
+                            camera.offset(GeoPoint(overviewBounds.east, overviewBounds.south), size)
                         drawImage(
                             image,
                             dstOffset = IntOffset(corner.x.roundToInt(), corner.y.roundToInt()),

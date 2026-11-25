@@ -59,6 +59,39 @@ class PlannerCoreTest {
     }
 
     @Test
+    fun importsCoverTheMapEdgesAndPreviouslyAcceptedCoordinates() {
+        for (point in
+            listOf(
+                GeoPoint(121.13, 30.40),
+                GeoPoint(120.20, 28.99),
+                GeoPoint(118.0, 31.0),
+                GeoPoint(121.15, 28.98),
+            )) {
+            assertEquals(
+                point,
+                pointPlace(point.lon.toString(), point.lat.toString(), false, null)?.point,
+            )
+        }
+        assertNull(pointPlace("123.0", "456.0", false, null))
+        assertNull(pointPlace("121.1501", "30.40", false, null))
+    }
+
+    @Test
+    fun coarseFixesKeepRefiningUntilAnAccurateFixArrives() {
+        assertTrue(improvesLocation(null, 1200f))
+        assertFalse(preciseLocation(1200f))
+        assertFalse(preciseLocation(Float.POSITIVE_INFINITY))
+        assertTrue(improvesLocation(Float.POSITIVE_INFINITY, 1200f))
+        assertFalse(improvesLocation(1200f, 1199f))
+        assertFalse(improvesLocation(1200f, 1500f))
+        assertTrue(improvesLocation(1200f, 300f))
+        assertFalse(preciseLocation(81f))
+        assertTrue(improvesLocation(81f, 80f))
+        assertTrue(preciseLocation(80f))
+        assertFalse(improvesLocation(25f, 40f))
+    }
+
+    @Test
     fun cheapestFastestAndBestValueCanBeDifferentFares() {
         val start = Place(GeoPoint(120.3, 30.4), "起点")
         val end = Place(GeoPoint(120.4, 30.4), "终点")

@@ -6,6 +6,7 @@ import android.net.Uri
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 import org.json.JSONObject
 import org.json.JSONTokener
 
@@ -40,12 +41,15 @@ private fun routeId(p: Map<String, String>, start: Boolean): String? {
         .firstOrNull { poiId.matches(it) }
 }
 
+private fun Uri.isAmapDeepLink() =
+    !host.isNullOrEmpty() && scheme?.lowercase(Locale.ROOT) in setOf("androidamap", "amapuri")
+
 private fun parseShareUri(
     uri: Uri,
     label: String?,
     fetch: ((Uri) -> SharePage)? = null,
 ): AmapShare? {
-    val deep = uri.scheme == "androidamap" || uri.scheme == "amapuri"
+    val deep = uri.isAmapDeepLink()
     if (!deep && !trusted(uri)) return null
     val p = params(uri)
     val locatedStart = routeEnd(p, true)
@@ -57,7 +61,7 @@ private fun parseShareUri(
     val end = locatedEnd ?: did?.let { fetchPoi(it, p["to[name]"], fetch!!) }
     if (start != null || end != null) return AmapShare.Route(start, end)
     if (deep) {
-        if (uri.host !in listOf("viewMap", "viewmap", "poi", "show", "map")) return null
+        if (uri.host?.lowercase(Locale.ROOT) !in setOf("viewmap", "poi", "show", "map")) return null
         return pointPlace(
                 p["lon"] ?: p["lng"],
                 p["lat"],
@@ -73,6 +77,8 @@ internal fun localAmapShare(text: String): AmapShare? {
     val uri = mapShareLink(text)
     if (uri != null)
         return shareUris(uri).firstNotNullOfOrNull { parseShareUri(it, sharedName(text)) }
+    val direct = Uri.parse(text.trim())
+    if (direct.isAmapDeepLink()) return parseShareUri(direct, sharedName(text))
     return parseMapPlace(text)?.let(AmapShare::Pin)
 }
 
@@ -114,8 +120,8 @@ private fun shareUris(uri: Uri): List<Uri> = buildList {
     val query = params(uri)
     for (key in listOf("url", "schema", "scheme", "target", "jumpurl", "link")) {
         val nested = query[key] ?: continue
-        val target = Uri.parse(nested)
-        if (trusted(target) || target.scheme in setOf("androidamap", "amapuri")) add(target)
+        val target = Uri.parse(nested).upgradeHttp()
+        if (trusted(target) || target.isAmapDeepLink()) add(target)
     }
 }
 
@@ -165,9 +171,7 @@ private fun officialUrl(base: Uri, next: String): Uri? {
     val resolved =
         runCatching { Uri.parse(URL(URL(base.toString()), next).toString()) }.getOrNull()
             ?: return null
-    val https =
-        if (resolved.scheme == "http") resolved.buildUpon().scheme("https").build() else resolved
-    return https.takeIf(::trusted)
+    return resolved.upgradeHttp().takeIf(::trusted)
 }
 
 internal data class SharePage(val redirect: String? = null, val body: String = "")
@@ -256,11 +260,9 @@ internal fun resolveAmapShare(text: String, fetch: (Uri) -> SharePage = ::readPa
             schemaPlace(html)?.let {
                 return AmapShare.Pin(it)
             }
-            val found = embedded.findAll(html).take(90).map { Uri.parse(it.value) }
+            val found = embedded.findAll(html).take(90).map { Uri.parse(it.value).upgradeHttp() }
             for (link in found) {
-                val linkedId =
-                    if (trusted(link) || link.scheme in setOf("amapuri", "androidamap")) poiId(link)
-                    else null
+                val linkedId = if (trusted(link) || link.isAmapDeepLink()) poiId(link) else null
                 if (id != null && linkedId != null && !id.equals(linkedId, true)) continue
                 parseShareUri(link, label)?.let {
                     return it
@@ -270,7 +272,7 @@ internal fun resolveAmapShare(text: String, fetch: (Uri) -> SharePage = ::readPa
         }
         val next = page.redirect ?: pageRedirect.find(html)?.groupValues?.get(1) ?: break
         val candidate = Uri.parse(next)
-        if (candidate.scheme in setOf("androidamap", "amapuri")) {
+        if (candidate.isAmapDeepLink()) {
             parseShareUri(candidate, label)?.let {
                 return it
             }
