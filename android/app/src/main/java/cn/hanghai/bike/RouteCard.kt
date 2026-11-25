@@ -1,5 +1,7 @@
 package cn.hanghai.bike
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -104,7 +106,28 @@ internal fun RouteCard(
     onCompleteLeg: (Int) -> Unit = {},
     onStartTimer: (String?) -> Unit = {},
     onRestartRelay: () -> Unit = {},
-    catalogById: Map<String, Station> = emptyMap(),
+) = RouteCard(
+    plan, openNavigation, avoidedCount, transferIds, onAvoidStation, onClearAvoided,
+    activeLeg, completedLegs, timerActive, onSelectLeg, onCompleteLeg, onStartTimer, onRestartRelay,
+    catalogById = mapOf(plan.returnStation.id to plan.returnStation),
+)
+
+@Composable
+internal fun RouteCard(
+    plan: Journey,
+    openNavigation: (JourneyLeg) -> Unit,
+    avoidedCount: Int = 0,
+    transferIds: Set<String> = emptySet(),
+    onAvoidStation: (String) -> Unit = {},
+    onClearAvoided: () -> Unit = {},
+    activeLeg: Int? = null,
+    completedLegs: Set<Int> = emptySet(),
+    timerActive: Boolean = false,
+    onSelectLeg: (Int?) -> Unit = {},
+    onCompleteLeg: (Int) -> Unit = {},
+    onStartTimer: (String?) -> Unit = {},
+    onRestartRelay: () -> Unit = {},
+    catalogById: Map<String, Station>,
 ) {
     val dark = isSystemInDarkTheme()
     val colors = MaterialTheme.colorScheme
@@ -147,19 +170,6 @@ internal fun RouteCard(
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    Text(
-                        text =
-                            when {
-                                plan.legs.isEmpty() -> "无需换乘移动"
-                                plan.hasEstimates -> "部分接驳仅有直线距离，用时为粗估"
-                                plan.fare > 0 ->
-                                    "单程成人票 · 步行 ${plan.walkMetres.toInt()} 米 · 骑行 ${formatDistance(rideMetres)}"
-                                else ->
-                                    "全程 ${formatDistance(plan.metres)} · 步行约 ${plan.walkMetres.toInt()} 米"
-                            },
-                        style = tabularStyle(MaterialTheme.typography.bodySmall),
-                        color = colors.onSurfaceVariant,
-                    )
                 }
                 if (plan.legs.isNotEmpty()) {
                     Column(horizontalAlignment = Alignment.End) {
@@ -195,62 +205,24 @@ internal fun RouteCard(
                 }
             }
 
-            if (plan.fare == 0 || hasRide) {
-                Spacer(Modifier.height(10.dp))
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.surfaceContainerLow,
-                    border = BorderStroke(0.8.dp, colors.outlineVariant.copy(alpha = 0.6f)),
-                ) {
-                    Row(
-                        modifier =
-                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Column(
-                            Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = "还车点 · ${plan.returnStation.displayName}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            val addr =
-                                listOf(plan.returnStation.city, plan.returnStation.address)
-                                    .filter(String::isNotBlank)
-                                    .joinToString(" · ")
-                            if (addr.isNotBlank()) {
-                                Text(
-                                    text = addr,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onSurfaceVariant,
-                                )
-                            }
-                        }
-                        if (hasRide) {
-                            plan.returnStation.number?.takeIf(String::isNotBlank)?.let { code ->
-                                StationBadge(
-                                    text = "站号 $code",
-                                    accent = summaryAccent,
-                                    onClick = { copyStationCode(context, code) },
-                                )
-                            }
-                        }
+            if (plan.legs.isNotEmpty()) {
+                val stats = buildList {
+                    add("步行 ${formatDistance(plan.walkMetres)}")
+                    if (hasRide) add("骑行 ${formatDistance(rideMetres)}")
+                    if (plan.fare > 0) add("轨道 ${plan.legs.sumOf { it.train?.stops ?: 0 }} 站")
+                }
+                Text(stats.joinToString(" · "), Modifier.horizontalScroll(rememberScrollState()),
+                    maxLines = 1, style = tabularStyle(MaterialTheme.typography.bodySmall), color = colors.onSurfaceVariant)
+            }
+            if (hasRide) {
+                Spacer(Modifier.height(8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                    Text("还车点 · ${plan.returnStation.displayName}", style = tabularStyle(MaterialTheme.typography.titleSmall))
+                    plan.returnStation.number?.takeIf(String::isNotBlank)?.let { code ->
+                        StationBadge(code, summaryAccent, onClick = { copyStationCode(context, code) })
                     }
                 }
             }
-
-            if (plan.fare > 0) {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "含约 7 分钟进出站及候车，每次轨交内换乘另计约 4 分钟。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant,
-                )
-            }
-
             if (avoidedCount > 0) {
                 Spacer(Modifier.height(6.dp))
                 TemporaryAvoidanceNotice(avoidedCount, onClearAvoided)
@@ -413,27 +385,10 @@ private fun RouteLegTimelineRow(
                 style = tabularStyle(MaterialTheme.typography.bodySmall),
                 color = colors.onSurfaceVariant,
             )
-            val showRideBadge = leg.mode == TravelMode.Ride && !leg.path.straightLine
-            val overLimit = leg.mode == TravelMode.Ride && leg.path.needsRenewal(timing)
-            if (showRideBadge || leg.renewAfter || highlighted || overLimit) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (showRideBadge) {
-                        val minutes = ceil(leg.path.metres / pace.metresPerMinute).toInt()
-                        StationBadge(text = "约 $minutes 分", accent = accent)
-                    }
-                    if (leg.renewAfter) {
-                        StationBadge(text = "需还车再借", accent = accent)
-                    }
-                    if (highlighted) {
-                        StationBadge(text = "地图高亮", accent = accent)
-                    }
-                    if (overLimit) {
-                        StationBadge(text = "超 ${timing.rideLimitMinutes} 分上限", accent = colors.error)
-                    }
-                }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                StationBadge("${ceil(leg.estimatedMinutes(pace)).toInt()}分", accent)
+                if (leg.renewAfter || leg.mode == TravelMode.Transfer) StationBadge("需换借", accent)
+                if (leg.mode == TravelMode.Ride && leg.path.needsRenewal(timing)) StationBadge("超上限", colors.error)
             }
         }
         leg.mode.amapMode?.let { mode ->

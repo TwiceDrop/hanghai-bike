@@ -51,6 +51,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,8 +93,8 @@ internal fun legProgressWeights(
 
 internal fun legStage(index: Int, focusIndex: Int?, completedLegs: Set<Int>): LegStage =
     when {
-        index in completedLegs -> LegStage.Completed
         index == focusIndex -> LegStage.Current
+        index in completedLegs -> LegStage.Completed
         else -> LegStage.Upcoming
     }
 
@@ -154,7 +156,7 @@ internal fun tabularStyle(base: TextStyle): TextStyle = base.copy(fontFeatureSet
 internal fun copyStationCode(context: Context, number: String) {
     context.getSystemService(ClipboardManager::class.java)?.let { clipboard ->
         clipboard.setPrimaryClip(ClipData.newPlainText("站号", number))
-        Toast.makeText(context, "已复制站号 $number", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "已复制站号", Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -219,7 +221,7 @@ internal fun HorizontalTransitProgress(
                     when (stage) {
                         LegStage.Completed -> accent.copy(alpha = 0.32f)
                         LegStage.Current -> accent
-                        LegStage.Upcoming -> colors.outlineVariant.copy(alpha = 0.55f)
+                        LegStage.Upcoming -> accent.copy(alpha = 0.18f)
                     }
                 Box(
                     Modifier.weight(weights[index])
@@ -443,6 +445,7 @@ private fun TransitStopAndLegItem(
             )
             Text(
                 text = stopName,
+                modifier = Modifier.clearAndSetSemantics { contentDescription = "$stopTag，$stopName" },
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 14.sp),
                 color = colors.onSurface,
                 fontWeight = if (stopStage == LegStage.Current) FontWeight.SemiBold else FontWeight.Normal,
@@ -598,52 +601,30 @@ internal fun ActiveLegHeroCard(
                         text = "第 ${focusIndex + 1}/${plan.legs.size} 段 · ${legModeTag(leg)}",
                         accent = accent,
                     )
-                    val train = leg.train
-                    val spanText =
-                        if (train != null) "${train.stops} 站 · ${legShortSpan(leg, plan.rentalTiming.pace)}"
-                        else "${legShortSpan(leg, plan.rentalTiming.pace)} · ${formatDistance(leg.path.metres)}"
-                    Text(
-                        text = spanText,
-                        style = tabularStyle(MaterialTheme.typography.labelMedium),
-                        color = colors.onSurfaceVariant,
+                    val minutes = ceil(leg.estimatedMinutes(plan.rentalTiming.pace)).toInt()
+                    val estimate = if (leg.path.straightLine) "粗估" else ""
+                    StationBadge(
+                        text = "$estimate${minutes}分 · ${formatDistance(leg.path.metres)}",
+                        accent = colors.onSurfaceVariant,
                     )
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "${leg.from.name}  →  ${leg.to.name}",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    val codes =
-                        listOfNotNull(
-                            leg.from.stationId?.let(catalogById::get)?.number?.takeIf(String::isNotBlank)?.let {
-                                "借 $it" to it
-                            },
-                            leg.to.stationId?.let(catalogById::get)?.number?.takeIf(String::isNotBlank)?.let {
-                                (if (leg.mode == TravelMode.Ride) "还 $it" else "站号 $it") to it
-                            },
-                        )
-                    if (codes.isNotEmpty() || leg.train != null || leg.renewAfter) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            for ((label, rawNumber) in codes) {
-                                StationBadge(
-                                    text = label,
-                                    accent = colors.onSurfaceVariant,
-                                    onClick = { copyStationCode(context, rawNumber) },
-                                )
-                            }
-                            leg.train?.let { train ->
-                                StationBadge(text = "往${train.direction}方向", accent = accent)
-                            }
-                            if (leg.renewAfter) {
-                                StationBadge(text = "先还车再借下一段", accent = accent)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        for ((prefix, place) in listOf("从" to leg.from, "→" to leg.to)) {
+                            Text("$prefix ${place.name}", style = tabularStyle(MaterialTheme.typography.titleMedium))
+                            catalogById[place.stationId]?.number?.takeIf(String::isNotBlank)?.let { number ->
+                                StationBadge(number, colors.onSurfaceVariant, onClick = { copyStationCode(context, number) })
                             }
                         }
                     }
+                    leg.train?.let { train ->
+                        StationBadge("往${train.direction}方向 · ${train.stops}站", accent)
+                    }
+                    if (leg.renewAfter) StationBadge("需换借", accent)
                     if (leg.mode == TravelMode.Ride && leg.path.needsRenewal(plan.rentalTiming)) {
                         Text(
                             text =
@@ -665,7 +646,7 @@ internal fun ActiveLegHeroCard(
                                 openNavigation(leg)
                             },
                             shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = accent),
+                            colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = colors.surface),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         ) {
                             Text("高德导航本段", fontWeight = FontWeight.SemiBold)
@@ -688,7 +669,7 @@ internal fun ActiveLegHeroCard(
                         shape = RoundedCornerShape(10.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     ) {
-                        Text("已完成，下一段")
+                        Text("✓ 下一段")
                     }
                 }
 

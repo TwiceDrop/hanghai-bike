@@ -635,6 +635,7 @@ class PlannerCoreTest {
 
     @Test
     fun timelineStagesKeepDepartureUpcomingUntilFirstLegCompletes() {
+        assertEquals(LegStage.Current, legStage(0, focusIndex = 0, completedLegs = setOf(0)))
         assertEquals(
             listOf(LegStage.Current, LegStage.Upcoming, LegStage.Upcoming, LegStage.Upcoming),
             (0..3).map { stopStage(it, focusIndex = 0, completedLegs = emptySet(), legCount = 3) },
@@ -683,7 +684,9 @@ class PlannerCoreTest {
         assertEquals("杭州骑行", legModeTag(ride))
         assertEquals("10分", legShortSpan(ride, RidePace.Standard))
         assertEquals("骑行", legModeTag(straightRide))
-        assertEquals("粗估10分", legShortSpan(straightRide, RidePace.Standard))
+        // The planner applies a 1.35 detour allowance to an unverified 2,350 m ride.
+        assertEquals(13.5, straightRide.estimatedMinutes(RidePace.Standard), 1e-9)
+        assertEquals("粗估14分", legShortSpan(straightRide, RidePace.Standard))
         assertEquals("1号线", legModeTag(rail))
         assertEquals("5站", legShortSpan(rail, RidePace.Standard))
     }
