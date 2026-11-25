@@ -257,6 +257,9 @@ internal class RideTimerStore(private val context: Context) {
 
     fun remindersEnabled() = channelEnabled(CHANNEL_ID)
 
+    fun needsExactAlarmAccess(): Boolean =
+        Build.VERSION.SDK_INT >= 31 && alarms?.canScheduleExactAlarms() == false
+
     private fun openAppIntent(): PendingIntent =
         PendingIntent.getActivity(
             context,
@@ -335,10 +338,10 @@ internal class RideTimerStore(private val context: Context) {
         if (Build.VERSION.SDK_INT >= 36) {
             // Same public extras contract used by AndroidX NotificationCompat.
             builder.extras.putBoolean("android.requestPromotedOngoing", true)
-            // While counting down, let System UI render the clock instead of freezing a minute count.
-            builder.setShortCriticalText(shortIslandChipText(remainingMs, isDue))
+            // Let the platform render the countdown through the warning period as well.
+            builder.setShortCriticalText(shortIslandChipText(remainingMs))
         }
-        val xiaomiFocus = hasXiaomiFocusPermission(context)
+        val xiaomiFocus = canUseXiaomiIsland(context)
         if (xiaomiFocus) {
             attachHyperIslandExtras(
                 context = context,
@@ -347,7 +350,6 @@ internal class RideTimerStore(private val context: Context) {
                 subtitle = subtitle,
                 statusLabel = statusLabel,
                 endWallMs = endWallMs,
-                totalMs = timer.limitMinutes * MINUTE_MS,
                 nowWallMs = nowWall,
                 enableFloat = enableFloat,
             )

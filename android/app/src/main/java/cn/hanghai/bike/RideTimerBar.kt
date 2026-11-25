@@ -37,6 +37,7 @@ internal fun RideTimerBar(
     timer: RideTimerSnapshot,
     islandMode: IslandCountdownMode,
     remindersEnabled: Boolean,
+    onExactAlarmSettings: (() -> Unit)?,
     onRefresh: () -> Unit,
     onReset: () -> Unit,
     onStop: () -> Unit,
@@ -116,6 +117,11 @@ internal fun RideTimerBar(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (onExactAlarmSettings != null && !due) {
+                TextButton(onClick = onExactAlarmSettings, contentPadding = PaddingValues(0.dp)) {
+                    Text("设置精确还车提醒", style = MaterialTheme.typography.labelSmall)
+                }
+            }
         }
     }
 }

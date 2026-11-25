@@ -1,9 +1,14 @@
 package cn.hanghai.bike
 
 import android.Manifest.permission.POST_NOTIFICATIONS
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -382,9 +387,21 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     var timer by remember(timerStore) { mutableStateOf<RideTimerSnapshot?>(null) }
     var islandMode by remember { mutableStateOf(IslandCountdownMode.Disabled) }
     var remindersEnabled by remember { mutableStateOf(false) }
+    var needsExactAlarmAccess by remember { mutableStateOf(false) }
     fun refreshChannels() {
         islandMode = timerStore.islandMode
         remindersEnabled = timerStore.remindersEnabled()
+        needsExactAlarmAccess = remindersEnabled && timerStore.needsExactAlarmAccess()
+    }
+    fun openExactAlarmSettings() {
+        if (Build.VERSION.SDK_INT < 31) return
+        try {
+            context.startActivity(
+                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.fromParts("package", context.packageName, null))
+            )
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(context, "此设备未提供精确闹钟设置", Toast.LENGTH_SHORT).show()
+        }
     }
     fun refreshTimer() {
         timer = timerStore.restore()
@@ -616,6 +633,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                         timer = running,
                         islandMode = islandMode,
                         remindersEnabled = remindersEnabled,
+                        onExactAlarmSettings = if (needsExactAlarmAccess) ::openExactAlarmSettings else null,
                         onRefresh = ::refreshTimer,
                         onReset = {
                             timer = timerStore.reset(running, rentalTiming.rideLimitMinutes)

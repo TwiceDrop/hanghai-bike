@@ -740,10 +740,10 @@ class PlannerCoreTest {
 
     @Test
     fun hyperIslandPayloadBuildsValidCountdownAndEscapesText() {
-        assertEquals("已超时", shortIslandChipText(-1_000L, due = true))
-        assertEquals("快还车", shortIslandChipText(180_000L, due = true))
-        assertEquals("已超时", shortIslandChipText(0L, due = true))
-        assertNull(shortIslandChipText(14 * 60_000L + 1_000L, due = false))
+        assertEquals("已超时", shortIslandChipText(-1_000L))
+        assertEquals("已超时", shortIslandChipText(0L))
+        assertNull(shortIslandChipText(1L))
+        assertNull(shortIslandChipText(180_000L))
 
         val countdown =
             buildHyperIslandParamJson(
@@ -751,15 +751,16 @@ class PlannerCoreTest {
                 subtitle = "目标：杭州\\西湖\n2号桩",
                 statusLabel = "免费骑行中",
                 timerWhenWallMs = 2_000_000L,
-                timerTotalMs = 3_300_000L,
                 nowWallMs = 1_000_000L,
                 enableFloat = true,
             )
         assertTrue(countdown.contains(""""param_v2""""))
         assertTrue(countdown.contains(""""param_island""""))
-        assertTrue(countdown.contains(""""smallIslandArea""""))
-        assertTrue(countdown.contains(""""bigIslandArea""""))
-        assertTrue(countdown.contains(""""timerType":-1"""))
+        assertTrue(countdown.contains(""""smallIslandArea":{"picInfo":{"type":1,"pic":"miui.focus.pic_bike"}}"""))
+        val bigIsland = countdown.substringAfter(""""bigIslandArea":""", "")
+        assertTrue(bigIsland.contains(""""sameWidthDigitInfo":{"timerInfo":{"timerType":-1"""))
+        assertTrue(bigIsland.contains(""""timerWhen":2000000,"timerTotal":0,"timerSystemCurrent":1000000"""))
+        assertTrue(countdown.contains(""""aodTitle":"待还车""""))
         assertTrue(countdown.contains("""\"测试\""""))
         assertTrue(countdown.contains("""杭州\\西湖\n2号桩"""))
 
@@ -769,11 +770,27 @@ class PlannerCoreTest {
                 subtitle = "请就近还车",
                 statusLabel = "已超免费时长",
                 timerWhenWallMs = 900_000L,
-                timerTotalMs = 3_300_000L,
                 nowWallMs = 1_000_000L,
                 enableFloat = true,
             )
         assertTrue(overtime.contains(""""timerType":1"""))
+        assertTrue(overtime.contains(""""aodTitle":"已超时""""))
+    }
+
+    @Test
+    fun hyperIslandBoundsImportedNamesWithoutSplittingUnicode() {
+        val subtitle = "站".repeat(119) + "🚲" + "西湖".repeat(2_000)
+        val payload = buildHyperIslandParamJson(
+            title = "免费还车",
+            subtitle = subtitle,
+            statusLabel = "骑行中",
+            timerWhenWallMs = 2_000_000L,
+            nowWallMs = 1_000_000L,
+            enableFloat = false,
+        )
+        assertTrue(payload.contains("\"" + "站".repeat(119) + "\""))
+        assertTrue(payload.none { it.isSurrogate() })
+        assertTrue(payload.toByteArray().size < 3_072)
     }
 
     @Test

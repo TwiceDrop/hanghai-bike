@@ -7,6 +7,9 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+
+private const val BIKE_PICTURE = "miui.focus.pic_bike"
 
 internal enum class IslandCountdownMode(val statusHint: String) {
     XiaomiFocusIsland("已请求小米超级岛显示倒计时"),
@@ -15,11 +18,8 @@ internal enum class IslandCountdownMode(val statusHint: String) {
     Disabled("实况通知已关闭，应用内计时继续"),
 }
 
-internal fun shortIslandChipText(remainingMs: Long, due: Boolean): String? {
-    if (remainingMs <= 0) return "已超时"
-    if (due) return "快还车"
-    return null
-}
+internal fun shortIslandChipText(remainingMs: Long): String? =
+    if (remainingMs <= 0) "已超时" else null
 
 internal fun jsonEscape(value: String): String =
     buildString(value.length + 8) {
@@ -44,15 +44,15 @@ internal fun buildHyperIslandParamJson(
     subtitle: String,
     statusLabel: String,
     timerWhenWallMs: Long,
-    timerTotalMs: Long,
     nowWallMs: Long,
     enableFloat: Boolean,
 ): String {
     val timerType = if (timerWhenWallMs > nowWallMs) -1 else 1
-    val safeTotal = timerTotalMs.coerceAtLeast(1L)
     val tTitle = jsonEscape(title)
-    val tSub = jsonEscape(subtitle)
+    val tSub = jsonEscape(subtitle.take(120).trimEnd { it.isHighSurrogate() })
     val tStatus = jsonEscape(statusLabel)
+    val islandTitle = if (timerType == 1) "已超时" else "待还车"
+    val picture = """{"type":1,"pic":"$BIKE_PICTURE"}"""
     return buildString {
         append("""{"param_v2":{""")
         append(""""protocol":1,""")
@@ -60,30 +60,31 @@ internal fun buildHyperIslandParamJson(
         append(""""enableFloat":$enableFloat,""")
         append(""""updatable":true,""")
         append(""""ticker":"$tStatus · $tTitle",""")
+        append(""""tickerPic":"$BIKE_PICTURE",""")
+        append(""""aodTitle":"$islandTitle","aodPic":"$BIKE_PICTURE",""")
         append(""""baseInfo":{"type":2,"title":"$tTitle","content":"$tSub","subContent":"$tStatus"},""")
         append(""""param_island":{"islandProperty":1,""")
-        append(""""smallIslandArea":{""")
-        append(""""picInfo":{"type":1,"pic":"miui.focus.pic_bike"},""")
-        append(
-            """"sameWidthDigitInfo":{"timerInfo":{"timerType":$timerType,"timerWhen":$timerWhenWallMs,"timerTotal":$safeTotal,"timerSystemCurrent":$nowWallMs}}"""
-        )
-        append("},")
+        append(""""smallIslandArea":{"picInfo":$picture},""")
         append(""""bigIslandArea":{""")
-        append(""""imageTextInfoLeft":{"type":1,"picInfo":{"type":1,"pic":"miui.focus.pic_bike"},"textInfo":{"frontTitle":"$tStatus","title":"$tTitle","content":"$tSub"}},""")
+        append(""""imageTextInfoLeft":{"type":1,"picInfo":$picture,"textInfo":{"title":"$islandTitle"}},""")
         append(
-            """"sameWidthDigitInfo":{"timerInfo":{"timerType":$timerType,"timerWhen":$timerWhenWallMs,"timerTotal":$safeTotal,"timerSystemCurrent":$nowWallMs}}"""
+            """"sameWidthDigitInfo":{"timerInfo":{"timerType":$timerType,"timerWhen":$timerWhenWallMs,"timerTotal":0,"timerSystemCurrent":$nowWallMs}}"""
         )
         append("}}")
         append("}}")
     }
 }
 
-internal fun hasXiaomiFocusPermission(context: Context): Boolean =
+internal fun canUseXiaomiIsland(context: Context): Boolean =
     try {
-        val uri = Uri.parse("content://miui.statusbar.notification.public")
-        val extras = Bundle().apply { putString("package", context.packageName) }
-        val result = context.contentResolver.call(uri, "canShowFocus", null, extras)
-        result?.getBoolean("canShowFocus", false) == true
+        val resolver = context.contentResolver
+        if (Settings.System.getInt(resolver, "notification_focus_protocol", 0) < 3) {
+            false
+        } else {
+            val uri = Uri.parse("content://miui.statusbar.notification.public")
+            val extras = Bundle().apply { putString("package", context.packageName) }
+            resolver.call(uri, "canShowFocus", null, extras)?.getBoolean("canShowFocus", false) == true
+        }
     } catch (_: Exception) {
         false
     }
@@ -101,12 +102,11 @@ internal fun attachHyperIslandExtras(
     subtitle: String,
     statusLabel: String,
     endWallMs: Long,
-    totalMs: Long,
     nowWallMs: Long,
     enableFloat: Boolean,
 ) {
     val pics = Bundle().apply {
-        putParcelable("miui.focus.pic_bike", Icon.createWithResource(context, R.drawable.ic_bike_timer))
+        putParcelable(BIKE_PICTURE, Icon.createWithResource(context, R.drawable.ic_bike_timer))
     }
     val json =
         buildHyperIslandParamJson(
@@ -114,7 +114,6 @@ internal fun attachHyperIslandExtras(
             subtitle = subtitle,
             statusLabel = statusLabel,
             timerWhenWallMs = endWallMs,
-            timerTotalMs = totalMs,
             nowWallMs = nowWallMs,
             enableFloat = enableFloat,
         )
