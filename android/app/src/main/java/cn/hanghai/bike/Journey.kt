@@ -2,7 +2,8 @@ package cn.hanghai.bike
 
 import kotlin.math.ceil
 
-private const val WALK_METRES_PER_MINUTE = 75.0
+internal const val WALK_METRES_PER_MINUTE = 75.0
+private const val MAX_ACCESS_DISTANCE = 12_000.0
 
 data class Place(val point: GeoPoint, val name: String, val stationId: String? = null)
 
@@ -96,27 +97,79 @@ class JourneyPlanner(
     private val bikes: Planner,
     private val walks: WalkNetwork,
 ) {
-    private data class Access(val station: Station, val walk: RidePath)
+    data class NearbyStation(val station: Station, val walk: RidePath)
 
     private val renewals = RentalStops(catalog, bikes)
     private val active = catalog.stations.filter(bikes::outdoor)
 
-    private fun access(place: Place, leaving: Boolean): Access {
-        val exact = place.stationId?.let(catalog.byId::get)
-        if (exact != null && bikes.outdoor(exact))
-            return Access(exact, RidePath(listOf(place.point), 0.0))
+    private fun nearest(
+        from: GeoPoint,
+        avoided: Set<String> = emptySet(),
+        excludeStationId: String? = null,
+    ) =
+        active
+            .asSequence()
+            .filter { it.id != excludeStationId && it.id !in avoided }
+            .map { it to it.point.distanceTo(from) }
+            .sortedBy { it.second }
 
-        val nearest = active.map { it to it.point.distanceTo(place.point) }.sortedBy { it.second }
-        val first = nearest.first()
+    private fun walkLimit(direct: Double) = (direct * 1.8 + 1500).coerceIn(5000.0, 18_000.0)
+
+    fun nearbyStations(
+        from: GeoPoint,
+        limit: Int = 3,
+        excludeStationId: String? = null,
+        avoided: Set<String> = emptySet(),
+    ): List<NearbyStation> {
+        if (limit <= 0) return emptyList()
+        val closest = nearest(from, avoided, excludeStationId).take(10).toList()
+        if (closest.isEmpty()) return emptyList()
+        val start = walks.anchor(from)
+        val search = walks.newSearch()
+        val reachable =
+            closest.mapNotNull { (station, direct) ->
+                if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                val walk =
+                    walks.path(
+                        from,
+                        station.point,
+                        walkLimit(direct),
+                        start,
+                        walks.anchor(station.point),
+                        search,
+                    )
+                walk?.let { NearbyStation(station, it) }
+            }
+        if (reachable.isNotEmpty()) return reachable.sortedBy { it.walk.metres }.take(limit)
+        return closest.take(limit).map { (station, _) ->
+            NearbyStation(station, RidePath.unverified(from, station.point))
+        }
+    }
+
+    private fun access(
+        place: Place,
+        leaving: Boolean,
+        avoided: Set<String> = emptySet(),
+    ): NearbyStation {
+        val exact = place.stationId?.let(catalog.byId::get)
+        if (exact != null && exact.id !in avoided && bikes.outdoor(exact))
+            return NearbyStation(exact, RidePath(listOf(place.point), 0.0))
+
+        val eligible = nearest(place.point, avoided).take(32).toList()
+        val candidates =
+            if (avoided.isNotEmpty() && eligible.none { it.second <= MAX_ACCESS_DISTANCE })
+                nearest(place.point).take(32).toList()
+            else eligible
+        val first = candidates.firstOrNull() ?: throw NoOutdoorRoute()
         val sharedAnchor = walks.anchor(place.point)
         val search = walks.newSearch()
-        var best: Access? = null
+        var best: NearbyStation? = null
         // Prefer an actual pedestrian route. Bound graph work even for a pin on an island or
         // outside the map.
-        for ((station, direct) in nearest.take(32)) {
+        for ((station, direct) in candidates) {
             val bestMetres = best?.walk?.metres ?: Double.POSITIVE_INFINITY
-            if (direct >= bestMetres || direct > 12_000) break
-            val limit = minOf((direct * 1.8 + 1500).coerceIn(5000.0, 18_000.0), bestMetres)
+            if (direct >= bestMetres || direct > MAX_ACCESS_DISTANCE) break
+            val limit = minOf(walkLimit(direct), bestMetres)
             val route =
                 if (leaving)
                     walks.path(
@@ -136,20 +189,25 @@ class JourneyPlanner(
                         sharedAnchor,
                         search,
                     )
-            if (route != null && route.metres < bestMetres) best = Access(station, route)
+            if (route != null && route.metres < bestMetres) best = NearbyStation(station, route)
         }
         return best
-            ?: Access(
+            ?: NearbyStation(
                 first.first,
                 if (leaving) RidePath.unverified(place.point, first.first.point)
                 else RidePath.unverified(first.first.point, place.point),
             )
     }
 
-    internal fun railAccess(from: Place, to: Place, timing: RentalTiming): List<JourneyLeg> {
+    internal fun railAccess(
+        from: Place,
+        to: Place,
+        timing: RentalTiming,
+        avoided: Set<String> = emptySet(),
+    ): List<JourneyLeg> {
         val distance = from.point.distanceTo(to.point)
         if (distance < 1) return emptyList()
-        val rental = plan(from, to, timing)
+        val rental = plan(from, to, timing, avoided)
         if (rental.legs.none { it.mode == TravelMode.Ride }) return rental.legs
 
         // Even a straight walk cannot beat a faster, verified rental connection.
@@ -166,11 +224,16 @@ class JourneyPlanner(
     }
 
     @JvmOverloads
-    fun plan(origin: Place, destination: Place, timing: RentalTiming = RentalTiming()): Journey {
-        val end = access(destination, false)
+    fun plan(
+        origin: Place,
+        destination: Place,
+        timing: RentalTiming = RentalTiming(),
+        avoided: Set<String> = emptySet(),
+    ): Journey {
+        val end = access(destination, false, avoided)
         if (origin.point.distanceTo(destination.point) < 1)
             return Journey(origin, destination, end.station, emptyList(), rentalTiming = timing)
-        val start = access(origin, true)
+        val start = access(origin, true, avoided)
         fun walkOnly(path: RidePath) =
             Journey(
                 origin,
@@ -211,6 +274,7 @@ class JourneyPlanner(
                         renewals.split(
                             JourneyLeg(from, to, TravelMode.Ride, path, leg.from.city),
                             timing,
+                            avoided,
                         )
                     )
                 }

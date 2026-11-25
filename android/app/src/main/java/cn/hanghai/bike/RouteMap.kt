@@ -159,6 +159,7 @@ internal fun RouteMap(
     modifier: Modifier = Modifier,
     picking: String? = null,
     location: GeoPoint? = null,
+    avoidedStations: Set<String> = emptySet(),
 ) {
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
     val routeBounds =
@@ -328,6 +329,15 @@ internal fun RouteMap(
     }
     val labelPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
     val styles = remember(density) { RouteStrokes() }
+    val avoidedRing =
+        remember(density) {
+            with(density) {
+                Stroke(
+                    2.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 2.dp.toPx())),
+                )
+            }
+        }
     val widthPx = viewSize.width
     val rasters = remember(store, widthPx, density, dark) { LruCache<LayerKey, StreetRaster>(4) }
     var layer by remember(rasters) { mutableStateOf<StreetRaster?>(null) }
@@ -530,6 +540,13 @@ internal fun RouteMap(
                         val radius = marker.radiusDp.dp.toPx()
                         drawCircle(Color.White, radius + 1.dp.toPx(), pos)
                         drawCircle(rideColor(marker.city), radius, pos)
+                        if (avoidedStations.isNotEmpty() && marker.single?.id in avoidedStations)
+                            drawCircle(
+                                TransferOrange,
+                                radius + 3.dp.toPx(),
+                                pos,
+                                style = avoidedRing,
+                            )
                         if (marker.count > 1)
                             drawContext.canvas.nativeCanvas.drawText(
                                 marker.count.toString(),

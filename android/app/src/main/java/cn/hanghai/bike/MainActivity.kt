@@ -42,10 +42,12 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -267,6 +269,9 @@ internal enum class Endpoint(val label: String, val mark: String, val tint: Colo
     Destination("终点", "终", Color(0xFFC12D41)),
 }
 
+private val StationIdsSaver =
+    listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() })
+
 internal val PlaceSaver =
     androidx.compose.runtime.saveable.listSaver<Place?, Any>(
         save = { p ->
@@ -309,8 +314,23 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     var editingTiming by rememberSaveable { mutableStateOf(false) }
     var requested by rememberSaveable { mutableStateOf(false) }
     var selectedFare by rememberSaveable(origin, destination) { mutableStateOf(0) }
+    val avoidedStore = remember(appContext) { AvoidedStations(appContext) }
+    var permanentAvoided by remember(avoidedStore) { mutableStateOf(avoidedStore.all()) }
+    var sessionAvoided by
+        rememberSaveable(origin, destination, stateSaver = StationIdsSaver) {
+            mutableStateOf(emptySet())
+        }
+    val transferIds =
+        remember(data) { setOf(data.catalog.transfer.first.id, data.catalog.transfer.second.id) }
+    val avoided =
+        remember(permanentAvoided, sessionAvoided, transferIds) {
+            effectiveAvoided(permanentAvoided, sessionAvoided, transferIds)
+        }
+    fun avoidForTrip(id: String) {
+        if (id !in transferIds) sessionAvoided = sessionAvoided + id
+    }
     val plans =
-        remember(origin, destination, rentalTiming) {
+        remember(origin, destination, rentalTiming, avoided) {
             androidx.compose.runtime.mutableStateMapOf<Int, Journey>()
         }
     var sort by rememberSaveable { mutableStateOf(RouteSort.Time) }
@@ -318,10 +338,11 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     val plan = if (requested) plans[selectedFare] else null
     var retry by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     val failedFares =
-        remember(origin, destination, rentalTiming) {
+        remember(origin, destination, rentalTiming, avoided) {
             androidx.compose.runtime.mutableStateMapOf<Int, String>()
         }
-    var loadError by remember(origin, destination, rentalTiming) { mutableStateOf<String?>(null) }
+    var loadError by
+        remember(origin, destination, rentalTiming, avoided) { mutableStateOf<String?>(null) }
     val error = loadError ?: if (requested) failedFares[selectedFare] else null
     val working = requested && plan == null && error == null
     var prices by remember(origin, destination) { mutableStateOf(listOf(0)) }
@@ -378,6 +399,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     val onMapPick: (GeoPoint) -> Unit = remember { { point -> tapped = point } }
     val onMapStation: (Station) -> Unit = remember {
         { station ->
+            tapped = null
             val place = station.asPlace()
             val endpoint = picking
             if (endpoint == null) peek = place else update(endpoint, place)
@@ -406,7 +428,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         if (loadError != null || amount in failedFares) retry++
     }
 
-    LaunchedEffect(requested, origin, destination, rentalTiming, retry) {
+    LaunchedEffect(requested, origin, destination, rentalTiming, avoided, retry) {
         if (!requested) return@LaunchedEffect
         val start = origin ?: return@LaunchedEffect
         val end = destination ?: return@LaunchedEffect
@@ -423,11 +445,11 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                     ?: kotlinx.coroutines
                         .runInterruptible(Dispatchers.Default) {
                             measureHome(HomeWork.Cycling) {
-                                data.planner.plan(start, end, rentalTiming)
+                                data.planner.plan(start, end, rentalTiming, avoided)
                             }
                         }
                         .also { plans[0] = it }
-            val planner = data.railway.FarePlanner(base, data.planner, data.catalog, fares)
+            val planner = data.railway.FarePlanner(base, data.planner, data.catalog, fares, avoided)
             val pending = fares.filterNot(plans::containsKey).toMutableList()
             suspend fun planFare(amount: Int) {
                 try {
@@ -488,6 +510,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                     Modifier.fillMaxWidth().height(mapHeight),
                     picking?.label,
                     location,
+                    avoidedStations = avoided,
                 )
                 if (picking != null) TextButton(onClick = { picking = null }) { Text("取消地图选点") }
                 TripPicker(
@@ -554,7 +577,18 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                     )
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                plan?.let { result -> RouteCard(result, ::openNavigation) }
+                if (plan != null) {
+                    RouteCard(
+                        plan = plan,
+                        openNavigation = ::openNavigation,
+                        avoidedCount = sessionAvoided.size,
+                        transferIds = transferIds,
+                        onAvoidStation = ::avoidForTrip,
+                        onClearAvoided = { sessionAvoided = emptySet() },
+                    )
+                } else if (sessionAvoided.isNotEmpty()) {
+                    TemporaryAvoidanceNotice(sessionAvoided.size) { sessionAvoided = emptySet() }
+                }
             }
         }
     }
@@ -620,28 +654,35 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             showingSources = false
         }
     peek?.let { place ->
-        AlertDialog(
-            onDismissRequest = { peek = null },
-            title = { Text(place.name) },
-            text = {
-                val station = place.stationId?.let(data.catalog.byId::get)
-                if (station != null)
-                    Text(
-                        listOfNotNull(
-                                station.city,
-                                station.number,
-                                station.address.takeIf(String::isNotBlank),
-                            )
-                            .joinToString(" · ")
+        key(place) {
+            StationPeekSheet(
+                place = place,
+                station = place.stationId?.let(data.catalog.byId::get),
+                transferIds = transferIds,
+                permanentAvoided = permanentAvoided,
+                avoided = avoided,
+                hasTrip = requested && ready,
+                nearby = { selected, excluded ->
+                    data.planner.nearbyStations(
+                        selected.point,
+                        excludeStationId = selected.stationId,
+                        avoided = excluded,
                     )
-            },
-            confirmButton = {
-                TextButton(onClick = { update(Endpoint.Destination, place) }) { Text("设为终点") }
-            },
-            dismissButton = {
-                TextButton(onClick = { update(Endpoint.Origin, place) }) { Text("设为起点") }
-            },
-        )
+                },
+                onInspect = { peek = it },
+                onSelect = ::update,
+                onTogglePermanent = { permanentAvoided = avoidedStore.toggle(it) },
+                onAvoid = {
+                    avoidForTrip(it)
+                    peek = null
+                },
+                onNavigate = {
+                    peek = null
+                    launchError = openAmapRoute(context, amapRouteIntent(null, it, AmapMode.Ride))
+                },
+                onDismiss = { peek = null },
+            )
+        }
     }
 }
 
