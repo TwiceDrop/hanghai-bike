@@ -1,1 +1,2 @@
 3073aa4d7d3294f9c241c4b98f253deaa7a5ecde142d94399aa93590fe9a7396  rail-fares.xlsx
+cd4d4da580f2c565dc3d11e2d659d56b3def8be0d550df012b15a90a203de29f  hanghai-bike-0.5.17.apk
