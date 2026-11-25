@@ -78,6 +78,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
 private val Light =
@@ -215,11 +219,14 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light) {
+                var loadAttempt by remember { mutableIntStateOf(0) }
                 val app by
                     produceState<AppData>(
                         BikeData.loaded?.let { AppData.Ready(it) } ?: AppData.Loading,
                         assets,
+                        loadAttempt,
                     ) {
+                        if (value == AppData.Failed) value = AppData.Loading
                         value =
                             withContext(Dispatchers.IO) {
                                 try {
@@ -239,8 +246,8 @@ class MainActivity : ComponentActivity() {
                     color = MaterialTheme.colorScheme.background,
                 ) {
                     when (val loaded = app) {
-                        AppData.Loading -> LoadScreen(false)
-                        AppData.Failed -> LoadScreen(true)
+                        AppData.Loading -> LoadScreen()
+                        AppData.Failed -> LoadScreen { loadAttempt++ }
                         is AppData.Ready -> BikeHome(loaded.data, shared) { shared = null }
                     }
                 }
@@ -250,7 +257,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun LoadScreen(failed: Boolean) {
+private fun LoadScreen(onRetry: (() -> Unit)? = null) {
     Column(
         Modifier.fillMaxSize().padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -260,12 +267,13 @@ private fun LoadScreen(failed: Boolean) {
         Spacer(Modifier.height(12.dp))
         Text("杭海骑行", style = MaterialTheme.typography.headlineMedium)
         Spacer(Modifier.height(14.dp))
-        if (!failed) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp)
+        if (onRetry == null) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp)
         Spacer(Modifier.height(12.dp))
         Text(
-            if (failed) "离线数据读取失败，请重新安装完整安装包" else "正在载入离线地图",
+            if (onRetry != null) "离线数据读取失败，请重新安装完整安装包" else "正在载入离线地图",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (onRetry != null) Button(onClick = onRetry) { Text("重新加载") }
     }
 }
 
@@ -296,9 +304,12 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
     LaunchedEffect(data) {
         try {
-            kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
-                cachedAsset(context = appContext, name = "network.bin")
-                cachedAsset(context = appContext, name = "streets.walkmap")
+            coroutineScope {
+                listOf("network.bin", "streets.walkmap")
+                    .map { name ->
+                        async(Dispatchers.IO) { runInterruptible { cachedAsset(appContext, name) } }
+                    }
+                    .awaitAll()
             }
         } catch (e: java.io.IOException) {
             android.util.Log.w("HangHaiBike", "Could not prepare route data in advance", e)
@@ -561,6 +572,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             { importingTrip = false },
         ) { start, end, planNow ->
             if (start != null && (start != origin || planNow)) update(Endpoint.Origin, start)
+            if (planNow && start == null && selectedOrigin == null) selectedOrigin = origin
             if (end != null && end != destination) update(Endpoint.Destination, end)
             selectedFare = 0
             requested = planNow

@@ -74,8 +74,10 @@ internal fun AmapImportSheet(
     val lookup = lookupAmapShare(text, retry)
     val payload = lookup.share
     val route = payload as? AmapShare.Route
-    val a = route?.start ?: start ?: origin
-    val b = route?.end ?: end ?: destination
+    val importedStart = route?.start ?: start
+    val importedEnd = route?.end ?: end
+    val a = importedStart ?: origin
+    val b = importedEnd ?: destination
     val shops = remember(context) { ImportedShops(context) }
     fun updateText(value: String) {
         notice = null
@@ -87,9 +89,9 @@ internal fun AmapImportSheet(
         updateText("")
     }
     fun confirm(plan: Boolean) {
-        (route?.start ?: start)?.let(shops::remember)
-        (route?.end ?: end)?.let(shops::remember)
-        apply(a, b, plan)
+        importedStart?.let(shops::remember)
+        importedEnd?.let(shops::remember)
+        apply(importedStart, importedEnd, plan)
     }
     ModalBottomSheet(
         onDismissRequest = dismiss,

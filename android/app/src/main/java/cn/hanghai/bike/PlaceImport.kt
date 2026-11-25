@@ -22,19 +22,18 @@ private val allowedHosts =
     )
 
 internal fun trusted(uri: Uri) =
-    uri.scheme == "https" &&
-        uri.host?.lowercase() in allowedHosts &&
+    uri.scheme.equals("https", ignoreCase = true) &&
+        uri.host?.lowercase(Locale.ROOT) in allowedHosts &&
         uri.userInfo == null &&
         uri.port in listOf(-1, 443)
+
+internal fun Uri.upgradeHttp(): Uri =
+    if (scheme.equals("http", ignoreCase = true)) buildUpon().scheme("https").build() else this
 
 internal fun mapShareLink(text: String): Uri? =
     linkPattern
         .findAll(text)
-        .map {
-            Uri.parse(it.value.trimEnd(')', '）', ']', '】', '.', ',', '、')).let { uri ->
-                if (uri.scheme == "http") uri.buildUpon().scheme("https").build() else uri
-            }
-        }
+        .map { Uri.parse(it.value.trimEnd(')', '）', ']', '】', '.', ',', '、')).upgradeHttp() }
         .firstOrNull(::trusted)
 
 private fun GeoPoint.wgsFromAmap(): GeoPoint {
@@ -88,7 +87,7 @@ internal fun pointPlace(x: String?, y: String?, gcj: Boolean, name: String?): Pl
     val first = x?.toDoubleOrNull() ?: return null
     val second = y?.toDoubleOrNull() ?: return null
     val point = GeoPoint(first, second)
-    if (point.lon !in 118.0..121.1 || point.lat !in 29.0..31.0) return null
+    if (!regionalBounds.contains(point)) return null
     val label =
         name?.trim()?.take(100)?.takeIf { it.isNotEmpty() }
             ?: String.format(Locale.ROOT, "坐标 %.5f, %.5f", first, second)

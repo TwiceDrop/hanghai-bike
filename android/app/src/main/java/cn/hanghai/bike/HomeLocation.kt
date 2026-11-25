@@ -24,12 +24,25 @@ import androidx.core.location.LocationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 private fun Context.permitted(permission: String) =
     checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
 private fun Location.recent() =
     (SystemClock.elapsedRealtimeNanos() - elapsedRealtimeNanos) in 0L..120_000_000_000L
+
+private val Location.errorMetres: Float
+    get() =
+        accuracy.takeIf { hasAccuracy() && it.isFinite() && it >= 0f } ?: Float.POSITIVE_INFINITY
+
+internal fun preciseLocation(errorMetres: Float) = errorMetres in 0f..80f
+
+// Publish the first usable fix, then only a substantial improvement or a precise fix.
+internal fun improvesLocation(previous: Float?, candidate: Float) =
+    previous == null ||
+        (candidate < previous && (preciseLocation(candidate) || candidate <= previous * 0.8f))
 
 @SuppressLint("MissingPermission")
 @Composable
@@ -44,17 +57,21 @@ internal fun rememberHomeLocation(): GeoPoint? {
     var allowed by remember {
         mutableStateOf(ctx.permitted(ACCESS_COARSE_LOCATION) || ctx.permitted(ACCESS_FINE_LOCATION))
     }
+    var fineAllowed by remember { mutableStateOf(ctx.permitted(ACCESS_FINE_LOCATION)) }
     var fix by remember { mutableStateOf<Location?>(null) }
     fun locationEnabled() = manager != null && LocationManagerCompat.isLocationEnabled(manager)
     var enabled by remember { mutableStateOf(locationEnabled()) }
     fun refresh() {
         enabled = locationEnabled()
-        allowed = ctx.permitted(ACCESS_COARSE_LOCATION) || ctx.permitted(ACCESS_FINE_LOCATION)
+        val fine = ctx.permitted(ACCESS_FINE_LOCATION)
+        if (fineAllowed && !fine) fix = null
+        fineAllowed = fine
+        allowed = fine || ctx.permitted(ACCESS_COARSE_LOCATION)
         if (!allowed || !enabled || fix?.recent() != true) fix = null
     }
     val launcher =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-            allowed = ctx.permitted(ACCESS_COARSE_LOCATION) || ctx.permitted(ACCESS_FINE_LOCATION)
+            refresh()
         }
     DisposableEffect(lifecycle) {
         val receiver =
@@ -88,21 +105,22 @@ internal fun rememberHomeLocation(): GeoPoint? {
             launcher.launch(arrayOf(ACCESS_COARSE_LOCATION, ACCESS_FINE_LOCATION))
         }
     }
-    val locating = resumed && enabled && allowed && fix == null
-    DisposableEffect(locating, manager) {
-        if (!locating || manager == null) return@DisposableEffect onDispose {}
-        val providers =
-            listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER).filter {
-                (it != LocationManager.GPS_PROVIDER || ctx.permitted(ACCESS_FINE_LOCATION)) &&
-                    manager.isProviderEnabled(it)
-            }
+    LaunchedEffect(resumed, enabled, allowed, fineAllowed, manager) {
+        if (!resumed || !enabled || !allowed || manager == null) return@LaunchedEffect
         fun accept(loc: Location) {
-            if (loc.recent()) fix = loc
+            if (
+                loc.recent() &&
+                    improvesLocation(fix?.takeIf { it.recent() }?.errorMetres, loc.errorMetres)
+            )
+                fix = loc
         }
+        fun preciseFix() = fix?.let { it.recent() && preciseLocation(it.errorMetres) } == true
+        if (preciseFix()) return@LaunchedEffect
+        var listening = false
         val listener =
             object : LocationListener {
                 override fun onLocationChanged(location: Location) {
-                    accept(location)
+                    if (listening) accept(location)
                 }
 
                 override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
@@ -112,27 +130,38 @@ internal fun rememberHomeLocation(): GeoPoint? {
                 override fun onProviderDisabled(provider: String) {}
             }
         try {
-            val cached =
-                providers
-                    .mapNotNull(manager::getLastKnownLocation)
-                    .filter { it.recent() }
-                    .minByOrNull { it.accuracy }
-            if (cached != null) accept(cached)
-            else
-                for (provider in providers) manager.requestLocationUpdates(
-                    provider,
-                    0L,
-                    0f,
-                    listener,
-                    Looper.getMainLooper(),
+            val providers =
+                listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER).filter {
+                    (it != LocationManager.GPS_PROVIDER || fineAllowed) &&
+                        manager.isProviderEnabled(it)
+                }
+            providers
+                .mapNotNull(manager::getLastKnownLocation)
+                .filter { it.recent() }
+                .minWithOrNull(
+                    compareBy<Location> { it.errorMetres }
+                        .thenByDescending { it.elapsedRealtimeNanos }
                 )
+                ?.let(::accept)
+            if (preciseFix() || providers.isEmpty()) return@LaunchedEffect
+            listening = true
+            for (provider in providers) manager.requestLocationUpdates(
+                provider,
+                1000L,
+                0f,
+                listener,
+                Looper.getMainLooper(),
+            )
+            withTimeoutOrNull(10_000L) { snapshotFlow { preciseFix() }.first { it } }
         } catch (_: SecurityException) {
-            allowed = false
-        }
-        onDispose {
-            try {
-                manager.removeUpdates(listener)
-            } catch (_: SecurityException) {}
+            refresh()
+        } finally {
+            if (listening) {
+                listening = false
+                try {
+                    manager.removeUpdates(listener)
+                } catch (_: SecurityException) {}
+            }
         }
     }
     return fix?.takeIf { allowed && enabled }?.let { GeoPoint(it.longitude, it.latitude) }

@@ -79,6 +79,57 @@ class MultimodalTest {
     }
 
     @Test
+    fun embeddedHttpPoiUsesTheOfficialHttpsDetailEndpoint() {
+        val short = "https://surl.amap.com/test"
+        val calls = mutableListOf<String>()
+        val result =
+            resolveAmapShare(short) { uri ->
+                calls.add(uri.toString())
+                when (uri.path) {
+                    "/test" ->
+                        SharePage(
+                            body = """<a href="http://www.amap.com/place/B012345678">店铺</a>"""
+                        )
+                    "/detail/get/detail" ->
+                        SharePage(
+                            body =
+                                """{"data":{"base":{"poiid":"B012345678","name":"甜品店","location":"120.16863,30.24918"}}}"""
+                        )
+                    else -> error("Unexpected fetch: $uri")
+                }
+            }
+        assertEquals("甜品店", (result as AmapShare.Pin).place.name)
+        assertEquals(listOf(short, "https://www.amap.com/detail/get/detail?id=B012345678"), calls)
+        assertNull(
+            resolveAmapShare(short) { uri ->
+                assertEquals(short, uri.toString())
+                SharePage(
+                    body = """<a href="http://www.amap.com.example.org/place/B012345678">店铺</a>"""
+                )
+            }
+        )
+    }
+
+    @Test
+    fun deepLinkSchemeAndHostAreCaseInsensitive() {
+        val expected = AmapShare.Pin(Place(GeoPoint(120.2, 30.4), "Cafe"))
+        val short = "https://surl.amap.com/test"
+        for (scheme in listOf("AmapUri", "AndroidAmap")) {
+            val link = "$scheme://ViEwMaP?lon=120.2&lat=30.4&dev=1&name=Cafe"
+            assertEquals(expected, localAmapShare(link))
+            assertEquals(
+                expected,
+                localAmapShare("https://m.amap.com/?schema=" + android.net.Uri.encode(link)),
+            )
+            assertEquals(
+                expected,
+                resolveAmapShare(short) { SharePage(body = """<a href="$link">Cafe</a>""") },
+            )
+            assertEquals(expected, resolveAmapShare(short) { SharePage(redirect = link) })
+        }
+    }
+
+    @Test
     fun importedShopAndCoordinateDatums() {
         val gcj = "120.16863,30.24918"
         val high = parseMapPlace(gcj)!!
