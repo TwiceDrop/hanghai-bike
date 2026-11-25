@@ -19,15 +19,38 @@ data class MapPlace(
     val priority: Int,
 )
 
-internal fun searchKey(text: String): String =
-    Normalizer.normalize(text, Normalizer.Form.NFKC).lowercase(Locale.ROOT).filter {
+internal fun searchKey(text: String): String {
+    // Unicode versions differ on which code points at the end of the CJK block are letters.
+    if (
+        text.isNotEmpty() &&
+            text.all {
+                it in 'a'..'z' || it in '0'..'9' || (it in '\u4e00'..'\u9fff' && it.isLetter())
+            }
+    )
+        return text
+    return Normalizer.normalize(text, Normalizer.Form.NFKC).lowercase(Locale.ROOT).filter {
         it.isLetterOrDigit()
     }
+}
+
+private val cityPrefixes = listOf("杭州市", "海宁市", "杭州", "海宁")
+
+internal fun citySearchTerm(query: String, region: String?): Pair<String, String>? {
+    val prefix =
+        cityPrefixes.firstOrNull { query.length > it.length && query.startsWith(it) } ?: return null
+    val city = prefix.take(2)
+    return if (region == null || region == city) city to query.removePrefix(prefix) else null
+}
+
+internal fun isStationNumberQuery(query: String): Boolean =
+    query.length >= 3 && query.all(Char::isDigit)
 
 /** One insertion, deletion, substitution or adjacent transposition in a name fragment. */
 internal fun nearName(query: String, value: String): Boolean {
-    if (query.length < 2) return false
+    val minLength = query.length - 1
+    if (query.length < 2 || value.length < minLength) return false
     for (offset in value.indices) {
+        if (value.length - offset < minLength) break
         var i = 0
         while (i < query.length && offset + i < value.length && query[i] == value[offset + i]) i++
         if (i == query.length) return true
@@ -176,11 +199,12 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
             local
         }
         suspend fun pass(q: String, regionName: String?, penalty: Int, fuzzy: Boolean) {
+            val context = currentCoroutineContext()
             val latinQuery = q.map { syllables[it] ?: it.toString() }.joinToString("")
             val ids = LinkedHashSet<Int>()
             val queryForms = listOf(q, latinQuery).distinct()
             for (term in queryForms) {
-                currentCoroutineContext().ensureActive()
+                context.ensureActive()
                 if (term != q && q.length <= 2 && ids.size >= 128) continue
                 if (!fuzzy && term.length <= 2 && lookup(term).size > 3000) {
                     val sql =
@@ -198,8 +222,13 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
                 val grams = (if (term.length <= 1) listOf(term) else term.windowed(2)).distinct()
                 if (!fuzzy) {
                     val lists = grams.map(::lookup).sortedBy { it.size }
+                    val first = lists.firstOrNull() ?: continue
                     val rest = lists.drop(1)
-                    for (id in lists.first()) if (rest.all { it.binarySearch(id) >= 0 }) ids += id
+                    for (i in first.indices) {
+                        if (i % 512 == 0) context.ensureActive()
+                        val id = first[i]
+                        if (rest.all { it.binarySearch(id) >= 0 }) ids += id
+                    }
                 } else {
                     val tokens =
                         if (term.length <= 3) term.map { it.toString() }.distinct() else grams
@@ -211,7 +240,7 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
             val cityCondition = if (regionName == null) "" else " AND p.city=?"
             val args = listOfNotNull(regionName).toTypedArray()
             for (batch in ids.chunked(350)) {
-                currentCoroutineContext().ensureActive()
+                context.ensureActive()
                 val sql =
                     "SELECT $searchColumns FROM places p WHERE p.id IN (${batch.joinToString(",")})$cityCondition"
                 db.rawQuery(sql, args).use { c ->
@@ -248,17 +277,16 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
             }
         }
         pass(original, region, 0, false)
-        val qualifier =
-            listOf("杭州市", "海宁市", "杭州", "海宁").firstOrNull {
-                original.startsWith(it) && original.length > it.length
-            }
-        val short = qualifier?.let { original.removePrefix(it) }
-        if (qualifier != null && short != null && (region == null || region == qualifier.take(2)))
-            pass(short, qualifier.take(2), 2, false)
-        if (hits.size < 10 && original.length >= 2 && !original.all(Char::isDigit))
+        val local = citySearchTerm(original, region)
+        local?.let { (city, term) -> pass(term, city, 2, false) }
+        if (hits.size < 10 && original.length >= 2 && !original.all(Char::isDigit)) {
             pass(original, region, 0, true)
+            local?.let { (city, term) ->
+                if (term.length >= 2 && !term.all(Char::isDigit)) pass(term, city, 2, true)
+            }
+        }
         val exactStationNumber =
-            original.all(Char::isDigit) &&
+            isStationNumberQuery(original) &&
                 hits.values.any { it.score <= 1 && it.value.place.stationId != null }
         val result = mutableListOf<MapPlace>()
         for (hit in

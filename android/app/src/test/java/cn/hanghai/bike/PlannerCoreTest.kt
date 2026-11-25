@@ -1,5 +1,7 @@
 package cn.hanghai.bike
 
+import java.text.Normalizer
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
@@ -194,6 +196,64 @@ class PlannerCoreTest {
         assertThrows(InterruptedException::class.java) { cache[1] }
         assertTrue(cache[1].isEmpty())
         assertEquals(3, calls.get())
+    }
+
+    @Test
+    fun searchKeysReuseNormalizedNamesAndMatchUnicodeNormalization() {
+        fun reference(text: String) =
+            Normalizer.normalize(text, Normalizer.Form.NFKC)
+                .lowercase(Locale.ROOT)
+                .filter(Char::isLetterOrDigit)
+
+        for (text in listOf("杭州灵隐寺", "lingyinsi", "7437", "海宁a10")) {
+            assertSame(text, searchKey(text))
+            assertEquals(reference(text), searchKey(text))
+        }
+        for (text in
+            listOf("", "LiNg Yin SI", "ＡＢＣ１２３", "\uF900桥", "①号线·Ａ-７", "İÉe\u0301", "ΟΣ", "🌉东站")) {
+            assertEquals(text, reference(text), searchKey(text))
+        }
+        // The platform's Unicode version determines which characters here are assigned.
+        for (ch in '\u4e00'..'\u9fff') {
+            val text = ch.toString()
+            assertEquals(text, reference(text), searchKey(text))
+        }
+    }
+
+    @Test
+    fun nameFragmentsAllowOneEditAtTheLastPossibleOffset() {
+        val query = "灵隐寺院"
+        for (ending in listOf("灵隐寺院", "灵寺院", "灵隐寺", "灵隐古寺院", "灵隐伺院", "灵寺隐院")) {
+            assertTrue(ending, nearName(query, "西湖区" + ending))
+        }
+        assertTrue(nearName(query, "隐寺院"))
+        assertFalse(nearName(query, "寺院"))
+        assertFalse(nearName(query, "西湖区寺院"))
+        assertFalse(nearName(query, "灵音伺院"))
+        assertFalse(nearName("灵隐", "灵"))
+        assertFalse(nearName("灵", "灵隐寺"))
+        assertFalse(nearName("", "灵隐寺"))
+    }
+
+    @Test
+    fun cityPrefixesRespectTheFilterAndPreferTheLongerPrefix() {
+        assertEquals("杭州" to "灵隐伺", citySearchTerm("杭州灵隐伺", null))
+        assertEquals("杭州" to "灵隐伺", citySearchTerm("杭州市灵隐伺", "杭州"))
+        assertEquals("海宁" to "盐官", citySearchTerm("海宁盐官", "海宁"))
+        assertEquals("海宁" to "盐官", citySearchTerm("海宁市盐官", null))
+        assertNull(citySearchTerm("杭州灵隐伺", "海宁"))
+        assertNull(citySearchTerm("海宁", null))
+        assertNull(citySearchTerm("灵隐寺", "杭州"))
+    }
+
+    @Test
+    fun onlyLongNumericQueriesCanRestrictResultsToStations() {
+        for (query in listOf("", "1", "10", "10号线", "a437")) {
+            assertFalse(query, isStationNumberQuery(query))
+        }
+        for (query in listOf("001", "7437", searchKey("７４３７"))) {
+            assertTrue(query, isStationNumberQuery(query))
+        }
     }
 
     @Test
