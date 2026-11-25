@@ -105,12 +105,22 @@ class RoadNetwork
 private constructor(private val graph: IndexedGraph, internal val campuses: CampusAreas) {
     private fun point(id: Int) = graph.point(id)
 
+    internal fun newSearch() = SearchWorkspace(graph.nodeCount)
+
     @JvmOverloads
     fun ride(
         origin: GeoPoint,
         destination: GeoPoint,
         maxVisited: Int = Int.MAX_VALUE,
         arrivalRoad: GeoPoint? = null,
+    ): RidePath? = ride(origin, destination, maxVisited, arrivalRoad, null)
+
+    internal fun ride(
+        origin: GeoPoint,
+        destination: GeoPoint,
+        maxVisited: Int,
+        arrivalRoad: GeoPoint?,
+        reuse: SearchWorkspace?,
     ): RidePath? {
         fun candidates(p: GeoPoint) = graph.nearest(p, 260.0, 5) { !campuses.blocks(p, it) }
         val starts = candidates(origin)
@@ -122,8 +132,10 @@ private constructor(private val graph: IndexedGraph, internal val campuses: Camp
         }
         if (starts.isEmpty() || finishes.isEmpty()) return null
 
-        val pages = SearchPages(graph.nodeCount)
-        val queue = SearchQueue()
+        val search = reuse ?: newSearch()
+        search.reset()
+        val pages = search.pages
+        val queue = search.queue
         for (start in starts) {
             val cost = start.gap * 3.0
             pages.set(start.node, cost, -1)
@@ -249,26 +261,35 @@ class Planner(private val catalog: Catalog, private val roads: RoadNetwork) {
     // This is a station access point, never a through edge between the two carriageways.
     private val serviceCentre = catalog.byId["hn:200024339"]?.point
 
-    private fun ride(from: GeoPoint, to: GeoPoint, budget: Int) =
+    internal fun newSearch() = roads.newSearch()
+
+    private fun ride(from: GeoPoint, to: GeoPoint, budget: Int, reuse: SearchWorkspace? = null) =
         roads.ride(
             from,
             to,
             budget,
             if (to == serviceCentre) GeoPoint(120.440853, 30.424178) else null,
+            reuse,
         )
 
     internal fun outdoor(station: Station) =
         !station.inactive && !roads.campuses.contains(station.point)
 
-    internal fun connector(from: GeoPoint, to: GeoPoint): RidePath? {
+    @JvmOverloads
+    internal fun connector(
+        from: GeoPoint,
+        to: GeoPoint,
+        reuse: SearchWorkspace? = null,
+    ): RidePath? {
         if (from.distanceTo(to) < 1.0 && !roads.campuses.blocks(from, to))
             return measured(listOf(from, to))
-        val ride = ride(from, to, 8000) ?: return null
+        val ride = ride(from, to, 8000, reuse) ?: return null
         return measured(listOf(from) + ride.points + to)
     }
 
-    internal fun between(from: GeoPoint, to: GeoPoint): RidePath? {
-        val ride = ride(from, to, 80_000) ?: return estimate(from, to)
+    @JvmOverloads
+    internal fun between(from: GeoPoint, to: GeoPoint, reuse: SearchWorkspace? = null): RidePath? {
+        val ride = ride(from, to, 80_000, reuse) ?: return estimate(from, to)
         return measured(listOf(from) + ride.points + to)
     }
 

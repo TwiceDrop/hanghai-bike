@@ -81,6 +81,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
@@ -444,18 +445,33 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                         .also { plans[0] = it }
             val planner = data.railway.FarePlanner(base, data.planner, data.catalog, fares)
             val pending = fares.filterNot(plans::containsKey).toMutableList()
-            while (pending.isNotEmpty()) {
-                val amount = selectedFare.takeIf { it in pending } ?: pending.last()
-                pending.remove(amount)
+            suspend fun planFare(amount: Int) {
                 try {
-                    plans[amount] =
-                        kotlinx.coroutines.runInterruptible(Dispatchers.Default) {
+                    val journey =
+                        runInterruptible(Dispatchers.Default) {
                             measureHome(HomeWork.Railway) { planner.plan(amount) }
                         }
+                    plans[amount] = journey
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: IllegalStateException) {
                     failedFares[amount] = e.message ?: "这一档路线暂时无法计算，请重试"
+                }
+            }
+            val preferred = selectedFare
+            if (pending.remove(preferred)) planFare(preferred)
+            coroutineScope {
+                // Workers claim fares and publish results on Main. Only the search runs on Default.
+                repeat(minOf(pending.size, 4, Runtime.getRuntime().availableProcessors())) {
+                    launch {
+                        while (pending.isNotEmpty()) {
+                            val selected = selectedFare
+                            val amount =
+                                if (pending.remove(selected)) selected
+                                else pending.removeAt(pending.lastIndex)
+                            planFare(amount)
+                        }
+                    }
                 }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {

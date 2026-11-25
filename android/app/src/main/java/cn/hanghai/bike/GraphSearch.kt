@@ -17,6 +17,10 @@ internal class SearchQueue {
     val score
         get() = scores[0]
 
+    fun clear() {
+        size = 0
+    }
+
     fun add(node: Int, cost: Double, score: Double) {
         if (size == nodes.size) {
             nodes = nodes.copyOf(size * 2)
@@ -63,22 +67,52 @@ internal class SearchPages(nodeCount: Int) {
     class Page {
         val costs = DoubleArray(512) { Double.POSITIVE_INFINITY }
         val previous = IntArray(512) { -1 }
+        val stamps = IntArray(512)
     }
 
     private val pages = arrayOfNulls<Page>((nodeCount + 511) ushr 9)
+    private var generation = 1
+
+    fun reset() {
+        if (generation == Int.MAX_VALUE) {
+            pages.forEach { it?.stamps?.fill(0) }
+            generation = 1
+        } else generation++
+    }
 
     operator fun get(node: Int): Page {
         val i = node ushr 9
         return pages[i] ?: Page().also { pages[i] = it }
     }
 
-    fun cost(node: Int) = get(node).costs[node and 511]
+    fun cost(node: Int): Double {
+        val page = pages[node ushr 9] ?: return Double.POSITIVE_INFINITY
+        val slot = node and 511
+        return if (page.stamps[slot] == generation) page.costs[slot] else Double.POSITIVE_INFINITY
+    }
 
-    fun previous(node: Int) = get(node).previous[node and 511]
+    fun previous(node: Int): Int {
+        val page = pages[node ushr 9] ?: return -1
+        val slot = node and 511
+        return if (page.stamps[slot] == generation) page.previous[slot] else -1
+    }
 
     fun set(node: Int, cost: Double, parent: Int) {
         val page = get(node)
-        page.costs[node and 511] = cost
-        page.previous[node and 511] = parent
+        val slot = node and 511
+        page.stamps[slot] = generation
+        page.costs[slot] = cost
+        page.previous[slot] = parent
+    }
+}
+
+/** Owned by one call stack. Start a fresh search before seeding the frontier. */
+internal class SearchWorkspace(nodeCount: Int) {
+    val pages = SearchPages(nodeCount)
+    val queue = SearchQueue()
+
+    fun reset() {
+        pages.reset()
+        queue.clear()
     }
 }

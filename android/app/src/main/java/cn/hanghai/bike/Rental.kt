@@ -42,11 +42,12 @@ internal class RentalStops(catalog: Catalog, private val bikes: Planner) {
         if (!leg.path.needsRenewal(timing)) return listOf(leg)
         val result = mutableListOf<JourneyLeg>()
         val used = mutableSetOf(leg.from.stationId, leg.to.stationId)
+        val search = bikes.newSearch()
         var current = leg
         while (current.path.needsRenewal(timing)) {
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
             val parts =
-                cut(current, used, timing, timing.limitMetres)
+                cut(current, used, timing, timing.limitMetres, search)
                     // A sparse first stretch can exceed a short preference. Keep finding later
                     // stops.
                     ?: if (timing.rideLimitMinutes < RentalTiming.limits.last) {
@@ -55,7 +56,8 @@ internal class RentalStops(catalog: Catalog, private val bikes: Planner) {
                                 RentalTiming.limits.last * BIKE_METRES_PER_MINUTE,
                                 current.path.planningMetres() - 1000,
                             )
-                        if (fallback > timing.limitMetres) cut(current, used, timing, fallback)
+                        if (fallback > timing.limitMetres)
+                            cut(current, used, timing, fallback, search)
                         else null
                     } else null
             if (parts == null) break
@@ -72,6 +74,7 @@ internal class RentalStops(catalog: Catalog, private val bikes: Planner) {
         used: Set<String?>,
         timing: RentalTiming,
         limit: Double,
+        search: SearchWorkspace,
     ): Pair<JourneyLeg, JourneyLeg>? {
         val route = leg.path
         val shape = route.points
@@ -114,19 +117,20 @@ internal class RentalStops(catalog: Catalog, private val bikes: Planner) {
                 sample(shape[i], distance, i)
             }
         }
-        for (c in candidates.sortedBy { it.cost }.distinctBy { it.station.id }.take(10)) {
+        for (c in
+            candidates.sortedBy { it.cost }.asSequence().distinctBy { it.station.id }.take(16)) {
             val via = c.station.asPlace()
             val first: RidePath
             val second: RidePath
             if (route.straightLine) {
-                first = bikes.between(leg.from.point, via.point) ?: continue
+                first = bikes.between(leg.from.point, via.point, search) ?: continue
                 if (first.planningMetres() > limit) continue
-                second = bikes.between(via.point, leg.to.point) ?: continue
+                second = bikes.between(via.point, leg.to.point, search) ?: continue
                 if (second.planningMetres() >= route.planningMetres() - 1000) continue
             } else {
                 val pivot = shape[c.index]
-                val incoming = bikes.connector(pivot, via.point) ?: continue
-                val outgoing = bikes.connector(via.point, pivot) ?: continue
+                val incoming = bikes.connector(pivot, via.point, search) ?: continue
+                val outgoing = bikes.connector(via.point, pivot, search) ?: continue
                 if (incoming.metres + outgoing.metres > 2500) continue
                 first = measured(shape.take(c.index + 1) + incoming.points)
                 if (first.metres > limit) continue

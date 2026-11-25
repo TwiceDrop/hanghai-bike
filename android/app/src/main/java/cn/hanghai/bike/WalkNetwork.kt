@@ -7,6 +7,8 @@ class WalkNetwork(data: ByteBuffer) {
 
     internal fun anchor(p: GeoPoint) = graph.nearest(p, 120.0, 1).firstOrNull()?.node ?: -1
 
+    internal fun newSearch() = SearchWorkspace(graph.nodeCount)
+
     @JvmOverloads
     fun path(from: GeoPoint, to: GeoPoint, maxMetres: Double = 5000.0): RidePath? {
         if (from == to) return RidePath(listOf(from), 0.0)
@@ -14,19 +16,23 @@ class WalkNetwork(data: ByteBuffer) {
         return path(from, to, maxMetres, anchor(from), anchor(to))
     }
 
+    @JvmOverloads
     internal fun path(
         from: GeoPoint,
         to: GeoPoint,
         maxMetres: Double,
         start: Int,
         end: Int,
+        reuse: SearchWorkspace? = null,
     ): RidePath? {
         if (from == to) return RidePath(listOf(from), 0.0)
         if (start < 0 || end < 0 || from.distanceTo(to) > maxMetres) return null
         val endPoint = graph.point(end)
-        val pages = SearchPages(graph.nodeCount)
+        val search = reuse ?: newSearch()
+        search.reset()
+        val pages = search.pages
+        val queue = search.queue
         pages.set(start, 0.0, -1)
-        val queue = SearchQueue()
         queue.add(start, 0.0, graph.distance(start, endPoint))
         while (queue.size > 0) {
             if (Thread.currentThread().isInterrupted) throw InterruptedException()

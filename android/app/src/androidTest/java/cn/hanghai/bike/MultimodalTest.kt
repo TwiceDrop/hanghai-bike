@@ -221,7 +221,8 @@ class MultimodalTest {
         val fares = network.tripFares(from, to)
         fun plans(limit: Int): Pair<Journey, Journey> {
             val base = planner.plan(from, to, RentalTiming(limit))
-            return base to network.FarePlanner(base, planner, catalog, fares).plan(6)
+            // This fare has a long bike connection at both rental limits.
+            return base to network.FarePlanner(base, planner, catalog, fares).plan(5)
         }
         val (standardBike, standardRail) = plans(55)
         val (shortBike, shortRail) = plans(30)
@@ -277,7 +278,7 @@ class MultimodalTest {
         assertEquals(all.sortedWith(compareBy(Journey::minutes, Journey::fare)), byTime)
         assertEquals(fares, byPrice.map { it.fare })
         assertEquals(9, byTime.first().fare)
-        assertEquals(6, byValue.first().fare)
+        assertEquals(5, byValue.first().fare)
         assertEquals(fares, byValue.map { it.fare }.sorted())
         val equalTime = base.copy(fare = 2)
         for (order in RouteSort.entries) {

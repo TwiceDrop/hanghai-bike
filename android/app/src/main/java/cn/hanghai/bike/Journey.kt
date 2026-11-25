@@ -109,12 +109,14 @@ class JourneyPlanner(
         val nearest = active.map { it to it.point.distanceTo(place.point) }.sortedBy { it.second }
         val first = nearest.first()
         val sharedAnchor = walks.anchor(place.point)
+        val search = walks.newSearch()
         var best: Access? = null
         // Prefer an actual pedestrian route. Bound graph work even for a pin on an island or
         // outside the map.
         for ((station, direct) in nearest.take(32)) {
-            if (direct >= (best?.walk?.metres ?: Double.POSITIVE_INFINITY) || direct > 12_000) break
-            val limit = (direct * 1.8 + 1500).coerceIn(5000.0, 18_000.0)
+            val bestMetres = best?.walk?.metres ?: Double.POSITIVE_INFINITY
+            if (direct >= bestMetres || direct > 12_000) break
+            val limit = minOf((direct * 1.8 + 1500).coerceIn(5000.0, 18_000.0), bestMetres)
             val route =
                 if (leaving)
                     walks.path(
@@ -123,6 +125,7 @@ class JourneyPlanner(
                         limit,
                         sharedAnchor,
                         walks.anchor(station.point),
+                        search,
                     )
                 else
                     walks.path(
@@ -131,9 +134,9 @@ class JourneyPlanner(
                         limit,
                         walks.anchor(station.point),
                         sharedAnchor,
+                        search,
                     )
-            if (route != null && route.metres < (best?.walk?.metres ?: Double.POSITIVE_INFINITY))
-                best = Access(station, route)
+            if (route != null && route.metres < bestMetres) best = Access(station, route)
         }
         return best
             ?: Access(
