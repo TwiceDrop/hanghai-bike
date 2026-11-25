@@ -1,0 +1,50 @@
+name: Attach signed APK
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (v0.5.13 or later)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: attach-apk-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    env:
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: Download and verify the signed distribution
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          apk="hanghai-bike-${TAG#v}.apk"
+          revision=$(gh api "repos/$GH_REPO/git/ref/heads/downloads/$TAG" --jq .object.sha)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/$apk?ref=$revision" > "$apk"
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/SHA256SUMS.txt?ref=$revision" > sums
+          awk -v filename="$apk" '$2 == filename' sums > expected
+          sha256sum --strict --check expected
+      - name: Attach APK to the existing Release
+        env:
+          GH_TOKEN: ${{ secrets.HANGHAI_RELEASE_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          apk="hanghai-bike-${TAG#v}.apk"
+          expected="sha256:$(sha256sum "$apk" | cut -d' ' -f1)"
+          assets=$(gh release view "$TAG" --json assets)
+          existing=$(jq -r --arg name "$apk" '.assets[] | select(.name == $name) | .digest' <<< "$assets")
+          if [[ "$existing" == "$expected" ]]; then exit 0; fi
+          gh release upload "$TAG" "$apk"
