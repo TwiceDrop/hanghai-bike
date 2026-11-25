@@ -5,8 +5,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,42 +16,29 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -69,10 +54,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -233,6 +215,8 @@ class MainActivity : ComponentActivity() {
                                 try {
                                     AppData.Ready(BikeData.load(applicationContext))
                                 } catch (error: Exception) {
+                                    if (error is kotlinx.coroutines.CancellationException)
+                                        throw error
                                     android.util.Log.e(
                                         "HangHaiBike",
                                         "Could not load the offline map",
@@ -697,476 +681,6 @@ private fun HomeHeader(info: () -> Unit) {
                 Icons.Default.Info,
                 contentDescription = "数据来源和使用说明",
                 modifier = Modifier.size(21.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun TripPicker(
-    origin: Place?,
-    destination: Place?,
-    working: Boolean,
-    onSelect: (Endpoint) -> Unit,
-    onSwap: () -> Unit,
-    onImport: (Boolean) -> Unit,
-    onPlan: () -> Unit,
-    rentalTiming: RentalTiming,
-    editTiming: () -> Unit,
-    planned: Boolean,
-) {
-    val colors = MaterialTheme.colorScheme
-    Surface(shape = RoundedCornerShape(28.dp), color = colors.surface) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "规划骑行",
-                    Modifier.weight(1f).padding(start = 3.dp),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                TextButton(onClick = editTiming) {
-                    Text("换车上限 ${rentalTiming.rideLimitMinutes} 分钟")
-                }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { onImport(true) }, modifier = Modifier.weight(1f)) {
-                    Text("去高德选终点")
-                }
-                OutlinedButton(onClick = { onImport(false) }, modifier = Modifier.weight(1f)) {
-                    Text("粘贴高德分享")
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    EndpointRow(Endpoint.Origin, origin) { onSelect(Endpoint.Origin) }
-                    EndpointRow(Endpoint.Destination, destination) {
-                        onSelect(Endpoint.Destination)
-                    }
-                }
-                FilledTonalIconButton(
-                    onClick = onSwap,
-                    enabled = !working && origin != null && destination != null,
-                    modifier = Modifier.size(44.dp).semantics { contentDescription = "交换起点和终点" },
-                    shape = RoundedCornerShape(16.dp),
-                ) {
-                    Text("⇅", fontSize = 23.sp, fontWeight = FontWeight.Medium)
-                }
-            }
-            if (!planned) {
-                Spacer(Modifier.height(10.dp))
-                Button(
-                    onClick = onPlan,
-                    enabled = !working && origin != null && destination != null,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
-                    shape = RoundedCornerShape(17.dp),
-                ) {
-                    if (working) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(if (working) "正在规划路线" else "规划路线", fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun EndpointRow(endpoint: Endpoint, station: Place?, clicked: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        onClick = clicked,
-        shape =
-            if (endpoint == Endpoint.Origin) RoundedCornerShape(16.dp, 16.dp, 6.dp, 6.dp)
-            else RoundedCornerShape(6.dp, 6.dp, 16.dp, 16.dp),
-        color = colors.surfaceContainer,
-        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "选择${endpoint.label}" },
-    ) {
-        Row(
-            Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Surface(Modifier.size(29.dp), shape = CircleShape, color = endpoint.tint) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        endpoint.mark,
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                }
-            }
-            Spacer(Modifier.width(8.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    endpoint.label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant,
-                )
-                Text(
-                    station?.name ?: "请选择${endpoint.label}",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-            Icon(
-                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                null,
-                tint = colors.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun RouteCard(plan: Journey, openNavigation: (JourneyLeg) -> Unit) {
-    val dark = isSystemInDarkTheme()
-    val overviewBackground = if (dark) Color(0xFF29495E) else Color(0xFFD2E7F5)
-    val overviewText = if (dark) Color(0xFFF1F7FB) else Color(0xFF19364A)
-    Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.fillMaxWidth()) {
-            Surface(color = overviewBackground, contentColor = overviewText) {
-                Column(
-                    Modifier.fillMaxWidth().padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val title =
-                        when {
-                            plan.fare > 0 -> "轨道接驳 · ${plan.fare} 元"
-                            plan.legs.any { it.mode == TravelMode.Transfer } -> "跨城换骑"
-                            plan.legs.none { it.mode == TravelMode.Ride } -> "全程步行"
-                            else -> "同城骑行"
-                        }
-                    Text(
-                        when {
-                            plan.legs.isEmpty() -> "起终点重合"
-                            plan.hasEstimates -> "$title · 粗估 ${plan.minutes} 分钟"
-                            else -> "$title · 约 ${plan.minutes} 分钟"
-                        },
-                        style = MaterialTheme.typography.titleLarge,
-                    )
-                    if (plan.fare == 0 || plan.legs.any { it.mode == TravelMode.Ride }) {
-                        Text(
-                            "还车点 · ${plan.returnStation.displayName}",
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            listOf(plan.returnStation.city, plan.returnStation.address)
-                                .filter(String::isNotBlank)
-                                .joinToString(" · "),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    if (plan.fare > 0) Text("普通成人单程票 · 含约 7 分钟进出站及候车，每次换乘另计约 4 分钟。")
-                    if (plan.hasEstimates) Text("部分接驳仅有直线距离，全程用时为粗估。")
-                    else if (plan.fare > 0)
-                        Text(
-                            "接驳步行约 ${plan.walkMetres.toInt()} 米 · 骑行 ${formatDistance(plan.legs.filter { it.mode == TravelMode.Ride }.sumOf { it.path.metres })}"
-                        )
-                    else if (plan.legs.isNotEmpty())
-                        Text(
-                            "全程 ${formatDistance(plan.metres)} · 其中步行约 ${plan.walkMetres.toInt()} 米"
-                        )
-                }
-            }
-            if (plan.legs.isNotEmpty())
-                Column(
-                    Modifier.fillMaxWidth().padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    for ((index, leg) in plan.legs.withIndex()) {
-                        if (index > 0) HorizontalDivider()
-                        Text(leg.title(), style = MaterialTheme.typography.titleMedium)
-                        val distance = formatDistance(leg.path.metres)
-                        val distanceLabel = if (leg.path.straightLine) "直线 $distance" else distance
-                        Text(
-                            if (leg.train != null)
-                                "${leg.from.name}上车 → ${leg.to.name} · 往${leg.train.direction}方向"
-                            else "${leg.from.name} → ${leg.to.name} · $distanceLabel",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        if (leg.mode == TravelMode.Ride) {
-                            if (!leg.path.straightLine)
-                                Text(
-                                    "预计骑行 ${kotlin.math.ceil(leg.path.metres / BIKE_METRES_PER_MINUTE).toInt()} 分钟"
-                                )
-                            if (leg.renewAfter) Text("在此先完成还车，再借车开始下一段。")
-                            if (leg.path.needsRenewal(plan.rentalTiming))
-                                Text(
-                                    "本段预计超过设定的 ${plan.rentalTiming.rideLimitMinutes} 分钟，沿线未找到能在上限内到达的换车点。"
-                                )
-                        }
-                        leg.mode.amapMode?.let { mode ->
-                            OutlinedButton(onClick = { openNavigation(leg) }) {
-                                Text("打开高德${mode.label}")
-                            }
-                        }
-                    }
-                }
-        }
-    }
-}
-
-internal fun formatDistance(metres: Double): String =
-    if (metres >= 1000) String.format(Locale.ROOT, "%.1f 公里", metres / 1000)
-    else "${metres.toInt()} 米"
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun PlacePicker(
-    store: CityMap,
-    initialText: String,
-    endpoint: Endpoint,
-    around: GeoPoint?,
-    dismiss: () -> Unit,
-    onMap: () -> Unit,
-    select: (Place) -> Unit,
-) {
-    var query by rememberSaveable(endpoint, initialText) { mutableStateOf(initialText) }
-    var rawGcj by rememberSaveable { mutableStateOf(true) }
-    var retryImport by remember { mutableIntStateOf(0) }
-    var importMessage by remember { mutableStateOf<String?>(null) }
-    val context = androidx.compose.ui.platform.LocalContext.current
-    var tab by rememberSaveable(endpoint, initialText) { mutableStateOf("全部") }
-    val showSaved = tab == "已导入"
-    val shops = remember(context) { ImportedShops(context) }
-    val input = if (showSaved) "" else query
-    val link = remember(input) { mapShareLink(input) }
-    val direct = remember(input, rawGcj) { parseMapPlace(input, rawGcj) }
-    val lookup = lookupAmapShare(input, retryImport)
-    val parsed =
-        when (val result = lookup.share) {
-            is AmapShare.Pin -> result.place
-            is AmapShare.Route -> if (endpoint == Endpoint.Origin) result.start else result.end
-            null -> null
-        }
-    var pasteAsDestination by
-        rememberSaveable(endpoint, initialText) { mutableStateOf<String?>(null) }
-    val imported = if (link == null) direct else parsed
-    LaunchedEffect(pasteAsDestination, imported) {
-        if (endpoint == Endpoint.Destination && pasteAsDestination == query && imported != null) {
-            pasteAsDestination = null
-            shops.remember(imported)
-            select(imported)
-        }
-    }
-    var results by remember { mutableStateOf(emptyList<MapPlace>()) }
-    var busy by remember { mutableStateOf(true) }
-    LaunchedEffect(store, query, tab, around) {
-        if (showSaved) return@LaunchedEffect
-        busy = true
-        kotlinx.coroutines.delay(140)
-        results =
-            if (link != null || direct != null) emptyList()
-            else
-                withContext(Dispatchers.IO) {
-                    measureHome(HomeWork.Search) { store.search(query, around, tab) }
-                }
-        busy = false
-    }
-    ModalBottomSheet(
-        onDismissRequest = dismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-    ) {
-        Column(
-            Modifier.fillMaxWidth().imePadding().padding(horizontal = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("选择${endpoint.label}", style = MaterialTheme.typography.headlineSmall)
-                TextButton(onClick = onMap) { Text("地图选点") }
-            }
-            if (!showSaved && endpoint == Endpoint.Destination) {
-                Text("在高德的地点详情点「分享 → 复制链接」，回来后粘贴为终点。", style = MaterialTheme.typography.bodySmall)
-                Button(
-                    onClick = {
-                        val clipboard = readSharedClipboard(context)
-                        if (clipboard.isNullOrBlank()) importMessage = "剪贴板没有分享链接，可在下方长按粘贴。"
-                        else {
-                            query = clipboard
-                            pasteAsDestination = clipboard
-                            importMessage =
-                                if (
-                                    mapShareLink(clipboard) == null &&
-                                        parseMapPlace(clipboard) == null
-                                )
-                                    "请复制高德地点的分享链接。"
-                                else null
-                            retryImport++
-                        }
-                    }
-                ) {
-                    Text("粘贴为终点")
-                }
-            }
-            OutlinedTextField(
-                value = query,
-                onValueChange = {
-                    pasteAsDestination = null
-                    importMessage = null
-                    query = it.take(5000)
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text(if (showSaved) "搜索已导入的地址" else "搜店名、地址，或粘贴高德分享、经纬度") },
-                leadingIcon = { Icon(Icons.Default.Search, null) },
-            )
-            Row(
-                Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                for (item in listOf("全部", "杭州", "海宁", "已导入")) FilterChip(
-                    tab == item,
-                    {
-                        pasteAsDestination = null
-                        tab = item
-                    },
-                    { Text(item) },
-                )
-            }
-            if (showSaved) {
-                ImportedPlaceList(shops, query, select)
-                Spacer(Modifier.height(10.dp))
-                return@Column
-            }
-            if (direct != null && link == null)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(rawGcj, { rawGcj = true }, { Text("高德坐标") })
-                    FilterChip(!rawGcj, { rawGcj = false }, { Text("GPS 坐标") })
-                }
-            if (imported != null)
-                Button(
-                    onClick = {
-                        shops.remember(imported)
-                        select(imported)
-                    }
-                ) {
-                    Text("使用" + imported.name)
-                }
-            (if (link != null) lookup.message else importMessage)?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall)
-                if (link != null && it != "正在读取高德分享…")
-                    TextButton(onClick = { retryImport++ }) { Text("重新读取") }
-            }
-            if (lookup.share is AmapShare.Route && parsed == null)
-                Text("分享中没有可定位的${endpoint.label}，请单独复制这个地点。")
-            if (query.isNotBlank() && link == null && direct == null)
-                TextButton(
-                    onClick = {
-                        if (!searchAmap(context, query, around))
-                            importMessage = "请安装高德地图，或使用下方离线结果。"
-                    }
-                ) {
-                    Text("去高德搜「${query.take(18)}」")
-                }
-            if (link != null || imported != null) Spacer(Modifier.height(2.dp))
-            else if (busy) Text("正在查找…", Modifier.padding(10.dp))
-            else if (query.isBlank() && results.isEmpty()) Spacer(Modifier.height(2.dp))
-            else if (results.isEmpty()) Text("本地未收录，可去高德搜店名，再分享给杭海骑行。", Modifier.padding(10.dp))
-            else
-                LazyColumn(Modifier.heightIn(max = 430.dp)) {
-                    items(results) { hit ->
-                        Surface(
-                            onClick = { select(hit.place) },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(Modifier.padding(vertical = 9.dp, horizontal = 6.dp)) {
-                                Text(hit.place.name, style = MaterialTheme.typography.bodyLarge)
-                                Text(
-                                    listOf(hit.city, hit.category, hit.address)
-                                        .filter(String::isNotBlank)
-                                        .joinToString(" · "),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
-            Spacer(Modifier.height(10.dp))
-        }
-    }
-}
-
-@Composable
-private fun ImportedPlaceList(shops: ImportedShops, query: String, select: (Place) -> Unit) {
-    var saved by remember(shops) { mutableStateOf(shops.all()) }
-    val matches =
-        remember(saved, query) {
-            val key = searchKey(query)
-            saved.filter { searchKey(it.name).contains(key) }
-        }
-    if (matches.isEmpty()) {
-        Text(if (saved.isEmpty()) "还没有导入的地址" else "没有找到匹配的已导入地址", Modifier.padding(10.dp))
-        return
-    }
-    LazyColumn(Modifier.heightIn(max = 430.dp)) {
-        items(matches) { place ->
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Surface(onClick = { select(place) }, modifier = Modifier.weight(1f)) {
-                    Column(Modifier.padding(vertical = 9.dp, horizontal = 6.dp)) {
-                        Text(place.name, style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            String.format(
-                                Locale.ROOT,
-                                "GPS %.5f, %.5f",
-                                place.point.lon,
-                                place.point.lat,
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                TextButton(
-                    onClick = { saved = shops.remove(place) },
-                    modifier = Modifier.semantics { contentDescription = "删除${place.name}" },
-                ) {
-                    Text("删除", color = MaterialTheme.colorScheme.error)
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SourcesSheet(catalog: Catalog, performance: () -> Unit, close: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = close, shape = RoundedCornerShape(29.dp, 29.dp)) {
-        Column(
-            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(11.dp),
-        ) {
-            Text(
-                "离线数据",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-            )
-            OutlinedButton(onClick = performance) { Text("首页性能调试") }
-            Text("本机缓存 ${catalog.stations.size} 个有效坐标点。杭州来自 2026 年 11 月公开底表，海宁来自 2023 年 7 月快照。")
-            Text("部分站点已经叮达样本核对。站点坐标按跨城样本估算对齐，临近道路的接入段和停车区域需以现场为准。")
-            Text(
-                "离线地图与地名覆盖杭州市及海宁市行政边界，来源为 2026-11-01 的 OpenStreetMap 数据。步行距离含选点和站点接入道路的估算。跨城换借使用南大街南。"
-            )
-            Text(
-                "轨道票价取自 2026-11-06 站间表快照（OpenMetro、杭州地铁查询、杭州日报转载的杭海城际票价图）。在临平南高铁站分段计价。线路来自 OpenStreetMap，时间为静态估算。"
-            )
-            Text(
-                "骑行道路和地图 © OpenStreetMap contributors · ODbL 1.0\nopenstreetmap.org/copyright",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
             )
         }
     }
