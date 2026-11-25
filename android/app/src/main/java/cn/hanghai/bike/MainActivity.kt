@@ -1,9 +1,14 @@
 package cn.hanghai.bike
 
+import android.Manifest.permission.POST_NOTIFICATIONS
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -60,6 +65,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -336,6 +342,31 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     var sort by rememberSaveable { mutableStateOf(RouteSort.Time) }
     var comparisonExpanded by rememberSaveable { mutableStateOf(false) }
     val plan = if (requested) plans[selectedFare] else null
+    var relay by remember(plan, selectedFare) { mutableStateOf(RelayProgress()) }
+    val timerStore = remember(appContext) { RideTimerStore(appContext) }
+    var timer by remember(timerStore) { mutableStateOf<RideTimerSnapshot?>(null) }
+    var notificationsEnabled by remember { mutableStateOf(false) }
+    fun refreshTimer() {
+        timer = timerStore.restore()
+        if (timer != null) notificationsEnabled = timerStore.notificationsEnabled()
+    }
+    LifecycleResumeEffect(timerStore) {
+        refreshTimer()
+        onPauseOrDispose {}
+    }
+    val notificationPermission =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+            refreshTimer()
+        }
+    fun startTimer(target: String?) {
+        timer = timerStore.start(rentalTiming.rideLimitMinutes, target)
+        notificationsEnabled = timerStore.notificationsEnabled()
+        if (
+            Build.VERSION.SDK_INT >= 33 &&
+                context.checkSelfPermission(POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        )
+            notificationPermission.launch(POST_NOTIFICATIONS)
+    }
     var retry by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     val failedFares =
         remember(origin, destination, rentalTiming, avoided) {
@@ -495,6 +526,22 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         Column(Modifier.widthIn(max = 650.dp).fillMaxSize().padding(horizontal = 15.dp)) {
             HomeHeader { showingSources = true }
             PerformanceControls(showingPerformance) { showingPerformance = it }
+            timer?.let { running ->
+                RideTimerBar(
+                    timer = running,
+                    notificationsEnabled = notificationsEnabled,
+                    onRefresh = ::refreshTimer,
+                    onReset = {
+                        val target =
+                            relay.nextRentalTarget(plan?.legs.orEmpty(), running.targetStation)
+                        timer = timerStore.reset(rentalTiming.rideLimitMinutes, target)
+                    },
+                    onStop = {
+                        timerStore.stop()
+                        timer = null
+                    },
+                )
+            }
             Column(
                 Modifier.weight(1f).verticalScroll(scroll).padding(bottom = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -511,6 +558,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                     picking?.label,
                     location,
                     avoidedStations = avoided,
+                    highlightedLeg = relay.activeLeg,
                 )
                 if (picking != null) TextButton(onClick = { picking = null }) { Text("取消地图选点") }
                 TripPicker(
@@ -585,6 +633,13 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                         transferIds = transferIds,
                         onAvoidStation = ::avoidForTrip,
                         onClearAvoided = { sessionAvoided = emptySet() },
+                        activeLeg = relay.activeLeg,
+                        completedLegs = relay.completedLegs,
+                        timerActive = timer != null,
+                        onSelectLeg = { relay = relay.copy(activeLeg = it) },
+                        onCompleteLeg = { relay = relay.complete(it, plan.legs.size) },
+                        onStartTimer = ::startTimer,
+                        onRestartRelay = { relay = RelayProgress() },
                     )
                 } else if (sessionAvoided.isNotEmpty()) {
                     TemporaryAvoidanceNotice(sessionAvoided.size) { sessionAvoided = emptySet() }
