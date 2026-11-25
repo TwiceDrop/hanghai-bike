@@ -88,7 +88,7 @@ internal class MapLayer(val key: LayerKey, val paths: Array<Path>, val labels: L
         val scale = minOf(viewWidth * 2.2 / metres, 2048.0 / maxOf(metres, height))
         val w = ceil(metres * scale).toInt().coerceIn(1, 2048)
         val h = ceil(height * scale).toInt().coerceIn(1, 2048)
-        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565)
         val image = bitmap.asImageBitmap()
         CanvasDrawScope().draw(
             density,
@@ -99,6 +99,7 @@ internal class MapLayer(val key: LayerKey, val paths: Array<Path>, val labels: L
             drawRect(if (dark) Color(0xFF202B26) else Color(0xFFE9EFE4))
             render(this, center, scale.toFloat(), dark)
         }
+        if (Thread.currentThread().isInterrupted) throw InterruptedException()
         bitmap.prepareToDraw()
         return StreetRaster(key, labels, image, scale.toFloat())
     }
@@ -116,6 +117,7 @@ internal class MapLayer(val key: LayerKey, val paths: Array<Path>, val labels: L
                 scale(pixelsPerMetre, pixelsPerMetre, Offset.Zero)
             }) {
                 fun line(kind: Int, day: Long, night: Long, dp: Float) {
+                    if (Thread.currentThread().isInterrupted) throw InterruptedException()
                     drawPath(
                         paths[kind],
                         ink(day, night),

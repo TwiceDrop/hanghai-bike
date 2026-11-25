@@ -3,6 +3,7 @@ package cn.hanghai.bike
 import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
+import androidx.compose.runtime.Stable
 import java.text.Normalizer
 import java.util.Locale
 import kotlin.math.abs
@@ -86,9 +87,14 @@ internal fun addFuzzyCandidates(ids: MutableSet<Int>, lists: List<IntArray>, min
     }
 }
 
+internal fun tileRange(low: Double, high: Double): IntRange =
+    floor(low * 40).toInt()..floor(high * 40).toInt()
+
+@Stable
 class CityMap private constructor(private val db: SQLiteDatabase) {
-    private val columns =
-        "p.id,p.source,p.name,p.city,p.category,p.address,p.lon,p.lat,p.priority,p.aliases,p.roman"
+    private val placeColumns =
+        "p.id,p.source,p.name,p.city,p.category,p.address,p.lon,p.lat,p.priority"
+    private val searchColumns = "$placeColumns,p.aliases,p.roman"
 
     private fun place(c: Cursor) =
         MapPlace(
@@ -207,7 +213,7 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
             for (batch in ids.chunked(350)) {
                 currentCoroutineContext().ensureActive()
                 val sql =
-                    "SELECT $columns FROM places p WHERE p.id IN (${batch.joinToString(",")})$cityCondition"
+                    "SELECT $searchColumns FROM places p WHERE p.id IN (${batch.joinToString(",")})$cityCondition"
                 db.rawQuery(sql, args).use { c ->
                     while (c.moveToNext()) {
                         val id = c.getInt(0)
@@ -278,7 +284,7 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
     fun labels(b: GeoBounds, limit: Int): List<MapPlace> {
         val result = mutableListOf<MapPlace>()
         db.rawQuery(
-                "SELECT $columns FROM places p WHERE lon BETWEEN ? AND ? AND lat BETWEEN ? AND ? ORDER BY priority DESC,id LIMIT ?",
+                "SELECT $placeColumns FROM places p WHERE lon BETWEEN ? AND ? AND lat BETWEEN ? AND ? ORDER BY priority DESC,id LIMIT ?",
                 arrayOf(
                     b.west.toString(),
                     b.east.toString(),
@@ -301,14 +307,12 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
     }
 
     fun geometry(b: GeoBounds, detail: Int, draw: (Int, ByteArray) -> Unit) {
-        fun tile(v: Double) = floor(v * 40).toInt()
-        val columns = (tile(b.west)..tile(b.east)).joinToString(",")
+        val columns = tileRange(b.west, b.east).joinToString(",")
+        val rows = tileRange(b.south, b.north).joinToString(",")
         val geom = if (detail <= 2) "coalesce(f.coarse,f.geom)" else "f.geom"
         db.rawQuery(
-                "SELECT f.kind,$geom FROM features f WHERE f.rowid IN (SELECT id FROM tiles WHERE x IN ($columns) AND y BETWEEN ? AND ? AND detail<=?) AND f.west<=? AND f.east>=? AND f.south<=? AND f.north>=?",
+                "SELECT f.kind,$geom FROM features f WHERE f.rowid IN (SELECT id FROM tiles WHERE x IN ($columns) AND y IN ($rows) AND detail<=?) AND f.west<=? AND f.east>=? AND f.south<=? AND f.north>=?",
                 arrayOf(
-                    tile(b.south).toString(),
-                    tile(b.north).toString(),
                     detail.toString(),
                     b.east.toString(),
                     b.west.toString(),

@@ -33,22 +33,20 @@ internal class WorkTimeline {
     private var next = 0
     // Worker callbacks can arrive just after the fingers lift. Keep recent interaction spans
     // separately so the per-frame cadence check never has to scan the drawing history.
+    private val interactionLock = Any()
+    private val activeInteractionStarts = LongArray(active.size) { Long.MAX_VALUE }
     private val interactionStarts = LongArray(16)
     private val interactionEnds = LongArray(16)
     private var recent = 0
 
-    @Synchronized
     fun duringInteraction(left: Long, right: Long): Boolean {
         if (left <= 0 || right <= left) return false
-        for (i in active.indices) if (
-            (active[i] == HomeWork.Scroll || active[i] == HomeWork.Gesture) && starts[i] <= left
-        )
-            return true
-        for (i in interactionStarts.indices) if (
-            interactionStarts[i] <= left && interactionEnds[i] >= right
-        )
-            return true
-        return false
+        synchronized(interactionLock) {
+            if (activeInteractionStarts.any { it <= left }) return true
+            return interactionStarts.indices.any { i ->
+                interactionStarts[i] <= left && interactionEnds[i] >= right
+            }
+        }
     }
 
     @Synchronized
@@ -57,6 +55,9 @@ internal class WorkTimeline {
         if (slot >= 0) {
             active[slot] = work
             starts[slot] = at
+            if (work == HomeWork.Scroll || work == HomeWork.Gesture) {
+                synchronized(interactionLock) { activeInteractionStarts[slot] = at }
+            }
         }
         return slot
     }
@@ -70,9 +71,12 @@ internal class WorkTimeline {
         until[next] = at
         next = (next + 1) % done.size
         if (work == HomeWork.Scroll || work == HomeWork.Gesture) {
-            interactionStarts[recent] = starts[slot]
-            interactionEnds[recent] = at
-            recent = (recent + 1) % interactionStarts.size
+            synchronized(interactionLock) {
+                activeInteractionStarts[slot] = Long.MAX_VALUE
+                interactionStarts[recent] = starts[slot]
+                interactionEnds[recent] = at
+                recent = (recent + 1) % interactionStarts.size
+            }
         }
         active[slot] = null
     }

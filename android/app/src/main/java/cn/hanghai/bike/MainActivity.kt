@@ -390,6 +390,14 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         peek = null
         launchError = null
     }
+    val onMapPick: (GeoPoint) -> Unit = remember { { point -> tapped = point } }
+    val onMapStation: (Station) -> Unit = remember {
+        { station ->
+            val place = station.asPlace()
+            val endpoint = picking
+            if (endpoint == null) peek = place else update(endpoint, place)
+        }
+    }
     LaunchedEffect(tapped) {
         val point = tapped ?: return@LaunchedEffect
         val name = withContext(Dispatchers.IO) { data.map.nameAt(point) }
@@ -475,12 +483,8 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                     origin,
                     destination,
                     plan,
-                    { tapped = it },
-                    { station ->
-                        val place = station.asPlace()
-                        val endpoint = picking
-                        if (endpoint == null) peek = place else update(endpoint, place)
-                    },
+                    onMapPick,
+                    onMapStation,
                     Modifier.fillMaxWidth().height(mapHeight),
                     picking?.label,
                     location,

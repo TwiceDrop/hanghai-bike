@@ -1,5 +1,7 @@
 package cn.hanghai.bike
 
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 import org.junit.Assert.*
 import org.junit.Test
@@ -111,6 +113,81 @@ class PlannerCoreTest {
         assertEquals(0, sortedJourneys(options, RouteSort.Price).first().fare)
         assertEquals(8, sortedJourneys(options, RouteSort.Time).first().fare)
         assertEquals(4, sortedJourneys(options, RouteSort.Value).first().fare)
+    }
+
+    @Test
+    fun tileRangesIncludeBothEdgesAndFloorNegativeCoordinates() {
+        assertEquals(8..8, tileRange(0.201, 0.224))
+        assertEquals(-1..1, tileRange(-0.001, 0.025))
+        assertEquals(-3..-1, tileRange(-0.051, -0.025))
+        assertEquals(4800..4803, tileRange(120.0, 120.075))
+        assertEquals(0..0, tileRange(0.0, 0.0))
+    }
+
+    @Test
+    fun displacedLinesKeepTheOrderAndBoundsOfVisibleBubbles() {
+        fun label(lon: Double, lat: Double, shift: Double = 0.0): StationOverview.Label {
+            val point = GeoPoint(lon, lat)
+            val station = Station("test", "站点", "海宁", point, null, false, "", "", false)
+            val tile = StationOverview.Tile(GeoBounds(lon, lat, lon, lat), listOf(station))
+            return StationOverview.Label(StationOverview.Marker(tile), GeoPoint(lon + shift, lat))
+        }
+        val left = label(119.75, 30.5, 0.25)
+        val middle = label(120.5, 30.0)
+        val right = label(121.25, 31.0, -0.25)
+        val level = StationOverview.Level(listOf(right, label(120.5, 29.5, 0.25), middle, left))
+        val view = GeoBounds(120.0, 30.0, 121.0, 31.0)
+        val displaced = mutableListOf<StationOverview.Label>()
+        assertEquals(listOf(left, middle, right), level.visible(view, displaced))
+        assertEquals(listOf(left, right), displaced)
+    }
+
+    @Test
+    fun touchReusesStrokeUntilItDriftsBeyondThreePercent() {
+        assertTrue(shouldUpdateStroke(Float.NaN, 100f, true))
+        assertFalse(shouldUpdateStroke(100f, 97f, true))
+        assertFalse(shouldUpdateStroke(100f, 103f, true))
+        assertTrue(shouldUpdateStroke(100f, 96.9f, true))
+        assertTrue(shouldUpdateStroke(100f, 103.1f, true))
+        assertTrue(shouldUpdateStroke(100f, 101f, false))
+        assertFalse(shouldUpdateStroke(101f, 101f, false))
+    }
+
+    @Test
+    fun frameReaderCanCheckActiveAndFinishedGesturesWhileHistoryIsLocked() {
+        val timeline = WorkTimeline()
+        val reader = Executors.newSingleThreadExecutor()
+        fun during(left: Long, right: Long) =
+            synchronized(timeline) {
+                reader
+                    .submit<Boolean> { timeline.duringInteraction(left, right) }
+                    .get(5, TimeUnit.SECONDS)
+            }
+        try {
+            val map = timeline.begin(HomeWork.MapDraw, 10_000_000)
+            val scroll = timeline.begin(HomeWork.Scroll, 20_000_000)
+            val gesture = timeline.begin(HomeWork.Gesture, 30_000_000)
+            timeline.end(map, 30_000_000)
+            assertTrue(during(20_000_000, 35_000_000))
+            assertFalse(during(19_999_999, 20_000_001))
+            assertEquals(
+                "首页滚动 10.00ms | 地图手势 5.00ms | 地图绘制 5.00ms",
+                timeline.overlap(25_000_000, 35_000_000),
+            )
+            timeline.end(scroll, 35_000_000)
+            assertTrue(during(30_000_000, 45_000_000))
+            timeline.end(gesture, 40_000_000)
+            assertTrue(during(20_000_000, 35_000_000))
+            assertTrue(during(30_000_000, 40_000_000))
+            // A frame spanning parts of two gestures is not fully inside either.
+            assertFalse(during(25_000_000, 40_000_000))
+            assertFalse(during(35_000_000, 40_000_001))
+            assertFalse(during(30_000_000, 30_000_000))
+            assertFalse(during(0, 1))
+            assertEquals("", timeline.overlap(40_000_000, 50_000_000))
+        } finally {
+            reader.shutdownNow()
+        }
     }
 
     @Test

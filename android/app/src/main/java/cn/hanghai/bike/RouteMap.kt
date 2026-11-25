@@ -3,6 +3,7 @@ package cn.hanghai.bike
 import android.graphics.BitmapFactory
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.util.LruCache
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -37,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -65,9 +67,6 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
@@ -289,19 +288,23 @@ internal fun RouteMap(
     val markers =
         remember(viewSize, density, stations) {
             derivedStateOf {
-                if (viewSize.width == 0) emptyList()
+                if (viewSize.width == 0) VisibleMarkers()
                 else {
                     val view = camera.bounds(sizePx)
                     val pad = 18 * camera.widthMetres * density.density / viewSize.width
                     measureHome(HomeWork.Visible) {
-                        level.visible(
-                            GeoBounds(
-                                view.west - pad / METRES_PER_LON,
-                                view.south - pad / METRES_PER_LAT,
-                                view.east + pad / METRES_PER_LON,
-                                view.north + pad / METRES_PER_LAT,
+                        val displaced = mutableListOf<StationOverview.Label>()
+                        val all =
+                            level.visible(
+                                GeoBounds(
+                                    view.west - pad / METRES_PER_LON,
+                                    view.south - pad / METRES_PER_LAT,
+                                    view.east + pad / METRES_PER_LON,
+                                    view.north + pad / METRES_PER_LAT,
+                                ),
+                                displaced,
                             )
-                        )
+                        VisibleMarkers(all, displaced)
                     }
                 }
             }
@@ -325,30 +328,38 @@ internal fun RouteMap(
     }
     val labelPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
     val styles = remember(density) { RouteStrokes() }
-    var layer by remember(store, viewSize, density, dark) { mutableStateOf<StreetRaster?>(null) }
-    LaunchedEffect(store, viewSize, density, dark) {
-        if (viewSize.width == 0 || viewSize.height == 0) return@LaunchedEffect
-        snapshotFlow { if (touching) null else camera }
-            .filterNotNull()
-            .map {
-                LayerKey.forStreetView(
-                    it.centre,
-                    it.widthMetres,
-                    viewSize.height.toDouble() / viewSize.width,
-                )
+    val widthPx = viewSize.width
+    val rasters = remember(store, widthPx, density, dark) { LruCache<LayerKey, StreetRaster>(4) }
+    var layer by remember(rasters) { mutableStateOf<StreetRaster?>(null) }
+    LaunchedEffect(rasters) {
+        if (widthPx == 0) return@LaunchedEffect
+        snapshotFlow {
+                if (touching || viewSize.height == 0) null
+                else
+                    LayerKey.forStreetView(
+                        camera.centre,
+                        camera.widthMetres,
+                        viewSize.height.toDouble() / widthPx,
+                    )
             }
-            .distinctUntilChanged()
             .collectLatest { key ->
-                if (key == null) layer = null
-                else {
-                    delay(100)
-                    layer =
-                        runInterruptible(Dispatchers.Default) {
-                            measureHome(HomeWork.Layer) {
-                                MapLayer.load(store, key).raster(viewSize.width, density, dark)
-                            }
-                        }
+                // A gesture cancels pending work but keeps the last raster available to draw.
+                if (key == null) return@collectLatest
+                rasters.get(key)?.let {
+                    layer = it
+                    return@collectLatest
                 }
+                delay(100)
+                val vectors =
+                    runInterruptible(Dispatchers.IO) {
+                        measureHome(HomeWork.Layer) { MapLayer.load(store, key) }
+                    }
+                val raster =
+                    runInterruptible(Dispatchers.Default) {
+                        measureHome(HomeWork.Layer) { vectors.raster(widthPx, density, dark) }
+                    }
+                rasters.put(key, raster)
+                layer = raster
             }
     }
     if (coincident.isNotEmpty()) {
@@ -419,7 +430,7 @@ internal fun RouteMap(
                         onTap = { tapped ->
                             val viewport = Size(size.width.toFloat(), size.height.toFloat())
                             val hit =
-                                visibleMarkers.value
+                                visibleMarkers.value.all
                                     .asSequence()
                                     .map { label ->
                                         label to
@@ -495,27 +506,26 @@ internal fun RouteMap(
                         }
                     }
                 }
-                val protected =
-                    listOfNotNull(origin?.point, destination?.point).map { camera.offset(it, size) }
                 measureHome(HomeWork.Labels) {
                     drawLabels(
                         labelPaint,
                         detailLayer?.labels.orEmpty(),
                         camera,
                         view,
-                        protected,
+                        origin?.let { camera.offset(it.point, size) } ?: Offset.Unspecified,
+                        destination?.let { camera.offset(it.point, size) } ?: Offset.Unspecified,
                         dark,
                     )
-                    for ((marker, position) in markers.value) {
-                        if (position != marker.centre)
-                            drawLine(
-                                rideColor(marker.city),
-                                camera.offset(marker.centre, size),
-                                camera.offset(position, size),
-                                1.dp.toPx(),
-                            )
+                    val visible = markers.value
+                    for ((marker, position) in visible.displaced) {
+                        drawLine(
+                            rideColor(marker.city),
+                            camera.offset(marker.centre, size),
+                            camera.offset(position, size),
+                            1.dp.toPx(),
+                        )
                     }
-                    for ((marker, position) in markers.value) {
+                    for ((marker, position) in visible.all) {
                         val pos = camera.offset(position, size)
                         val radius = marker.radiusDp.dp.toPx()
                         drawCircle(Color.White, radius + 1.dp.toPx(), pos)
@@ -531,6 +541,8 @@ internal fun RouteMap(
                 }
                 if (lines.isNotEmpty())
                     measureHome(HomeWork.RouteDraw) {
+                        val scale = (size.width / camera.widthMetres).toFloat()
+                        styles.update(1.dp.toPx() / scale, touching)
                         for (line in lines) {
                             val leg = line.leg
                             val displayPath =
@@ -538,12 +550,10 @@ internal fun RouteMap(
                             val walking =
                                 leg.mode == TravelMode.Walk || leg.mode == TravelMode.Transfer
                             val centre = camera.offset(leg.from.point, size)
-                            val scale = (size.width / camera.widthMetres).toFloat()
                             withTransform({
                                 translate(centre.x, centre.y)
                                 scale(scale, scale, Offset.Zero)
                             }) {
-                                styles.update(1.dp.toPx() / scale)
                                 if (!walking && !leg.path.straightLine)
                                     drawPath(displayPath, Color.White, style = styles.outline)
                                 drawPath(
@@ -754,7 +764,8 @@ private fun DrawScope.drawLabels(
     labels: List<MapPlace>,
     camera: Camera,
     view: GeoBounds,
-    protected: List<Offset>,
+    origin: Offset,
+    destination: Offset,
     dark: Boolean,
 ) {
     val placed = ArrayList<Offset>()
@@ -769,7 +780,8 @@ private fun DrawScope.drawLabels(
             continue
         if (
             placed.any { abs(it.x - p.x) < 66.dp.toPx() && abs(it.y - p.y) < 23.dp.toPx() } ||
-                protected.any { (it - p).getDistance() < 32.dp.toPx() }
+                (origin.isSpecified && (origin - p).getDistance() < 32.dp.toPx()) ||
+                (destination.isSpecified && (destination - p).getDistance() < 32.dp.toPx())
         )
             continue
         placed.add(p)
@@ -796,6 +808,14 @@ private fun DrawScope.drawMapText(
     drawContext.canvas.nativeCanvas.drawText(text, point.x, point.y, paint)
 }
 
+private data class VisibleMarkers(
+    val all: List<StationOverview.Label> = emptyList(),
+    val displaced: List<StationOverview.Label> = emptyList(),
+)
+
+internal fun shouldUpdateStroke(unit: Float, width: Float, touching: Boolean): Boolean =
+    width != unit && (!touching || unit.isNaN() || abs(width - unit) > unit * 0.03f)
+
 private class RouteStrokes {
     private var unit = Float.NaN
     lateinit var outline: Stroke
@@ -803,8 +823,8 @@ private class RouteStrokes {
     lateinit var walk: Stroke
     lateinit var estimate: Stroke
 
-    fun update(width: Float) {
-        if (unit == width) return
+    fun update(width: Float, touching: Boolean) {
+        if (!shouldUpdateStroke(unit, width, touching)) return
         unit = width
         val dash = PathEffect.dashPathEffect(floatArrayOf(4 * width, 3 * width))
         fun stroke(dp: Int, effect: PathEffect? = null) =
