@@ -185,6 +185,67 @@ internal class StationOverview(stations: List<Station>) {
         }
     }
 
+    /** Reuses visible markers across small pan steps within a 2x2 overscan window. */
+    class MarkerWindow {
+        private var level: Level? = null
+        private var covered: GeoBounds? = null
+        private var padLon = 0.0
+        private var padLat = 0.0
+        private var cachedAll: List<Label> = emptyList()
+        private var cachedDisplaced: List<Label> = emptyList()
+
+        fun query(
+            level: Level?,
+            view: GeoBounds,
+            padMetres: Double,
+        ): Pair<List<Label>, List<Label>> {
+            if (level == null) {
+                if (this.level != null) {
+                    this.level = null
+                    covered = null
+                    cachedAll = emptyList()
+                    cachedDisplaced = emptyList()
+                }
+                return cachedAll to cachedDisplaced
+            }
+            val pLon = padMetres / METRES_PER_LON
+            val pLat = padMetres / METRES_PER_LAT
+            val tight =
+                GeoBounds(view.west - pLon, view.south - pLat, view.east + pLon, view.north + pLat)
+            val window = covered
+            if (
+                this.level === level &&
+                    window != null &&
+                    window.west <= tight.west &&
+                    window.east >= tight.east &&
+                    window.south <= tight.south &&
+                    window.north >= tight.north &&
+                    pLon <= padLon * 1.15 &&
+                    pLat <= padLat * 1.15
+            ) {
+                return cachedAll to cachedDisplaced
+            }
+            val spanLon = (view.east - view.west).coerceAtLeast(0.0)
+            val spanLat = (view.north - view.south).coerceAtLeast(0.0)
+            val queryBounds =
+                GeoBounds(
+                    tight.west - spanLon * 0.5,
+                    tight.south - spanLat * 0.5,
+                    tight.east + spanLon * 0.5,
+                    tight.north + spanLat * 0.5,
+                )
+            val displaced = ArrayList<Label>()
+            val all = level.visible(queryBounds, displaced)
+            this.level = level
+            this.covered = queryBounds
+            this.padLon = pLon
+            this.padLat = pLat
+            this.cachedAll = all
+            this.cachedDisplaced = displaced
+            return all to displaced
+        }
+    }
+
     private class Grid<T>(private val step: Double) {
         private val cells = HashMap<Long, MutableList<T>>()
 

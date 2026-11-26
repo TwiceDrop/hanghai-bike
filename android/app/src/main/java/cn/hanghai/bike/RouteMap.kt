@@ -407,27 +407,16 @@ internal fun RouteMap(
                 measureHome(HomeWork.Clusters) { stations.level(zoomBand) }
             }
     }
+    val markerWindow = remember(stations) { StationOverview.MarkerWindow() }
     val markers =
-        remember(viewSize, density, stations) {
+        remember(viewSize, density, stations, markerWindow) {
             derivedStateOf {
                 if (viewSize.width == 0) VisibleMarkers()
                 else {
                     val view = camera.bounds(sizePx)
                     val pad = 18 * camera.widthMetres * density.density / viewSize.width
                     measureHome(HomeWork.Visible) {
-                        val displaced = mutableListOf<StationOverview.Label>()
-                        val all =
-                            level
-                                ?.visible(
-                                    GeoBounds(
-                                        view.west - pad / METRES_PER_LON,
-                                        view.south - pad / METRES_PER_LAT,
-                                        view.east + pad / METRES_PER_LON,
-                                        view.north + pad / METRES_PER_LAT,
-                                    ),
-                                    displaced,
-                                )
-                                .orEmpty()
+                        val (all, displaced) = markerWindow.query(level, view, pad)
                         VisibleMarkers(all, displaced)
                     }
                 }
@@ -495,7 +484,7 @@ internal fun RouteMap(
                     }
             }
         } else if (overviewImage != null) {
-            delay(2_000)
+            delay(12_000)
             overviewImage = null
         }
     }
@@ -503,6 +492,32 @@ internal fun RouteMap(
         val mapStore = store ?: return@LaunchedEffect
         if (widthPx == 0 || viewSize.height == 0) return@LaunchedEffect
         val viewportSize = Size(widthPx.toFloat(), viewSize.height.toFloat())
+        suspend fun rasterizeBatch(
+            decoded: List<Pair<StreetTileKey, Array<Path>>>,
+            recordWork: Boolean,
+        ) {
+            val built =
+                coroutineScope {
+                    decoded.map { (tileKey, vectors) ->
+                        async(Dispatchers.Default) {
+                            try {
+                                runInterruptible {
+                                    if (recordWork) {
+                                        measureHome(HomeWork.Layer) {
+                                            MapLayer.rasterizeTile(tileKey, vectors, density)
+                                        }
+                                    } else {
+                                        MapLayer.rasterizeTile(tileKey, vectors, density)
+                                    }
+                                }
+                            } finally {
+                                MapLayer.recycleTileVectors(vectors)
+                            }
+                        }
+                    }.awaitAll()
+                }
+            for (tile in built) tileCache.put(tile.key, tile)
+        }
         snapshotFlow {
                 if (touching || camera.widthMetres >= 18_000) null
                 else {
@@ -521,53 +536,54 @@ internal fun RouteMap(
                 val wanted = visibleTileKeys(viewBounds, widthMetres, dark = dark)
                 if (wanted.isEmpty()) return@collectLatest
                 val cachedLabels = labelCache.get(key)
-                val cachedTiles = wanted.mapNotNull(tileCache::get)
-                if (cachedTiles.size == wanted.size && cachedLabels != null) {
+                val cachedTiles = expandCachedTiles(wanted, tileCache::get)
+                var resolvedLabels = cachedLabels
+                if (cachedTiles != null && cachedLabels != null) {
                     scene = StreetScene(cachedTiles, cachedLabels)
-                    return@collectLatest
-                }
-                delay(80)
-                // Read SQLite sequentially over the single read-only connection, then rasterize tiles in parallel.
-                val (labels, decoded) =
-                    runInterruptible(Dispatchers.IO) {
-                        val l =
-                            cachedLabels
-                                ?: measureHome(HomeWork.Layer) { mapStore.labels(key.bounds, 450) }
-                        val missing = wanted.filter { tileCache.get(it) == null }
-                        val vectors =
-                            missing.map { tileKey ->
-                                tileKey to
-                                    measureHome(HomeWork.Layer) {
-                                        MapLayer.loadTileVectors(mapStore, tileKey)
-                                    }
-                            }
-                        l to vectors
+                } else {
+                    if (cachedTiles != null) {
+                        scene = StreetScene(cachedTiles, scene?.labels.orEmpty())
                     }
-                if (cachedLabels == null) labelCache.put(key, labels)
-                if (decoded.isNotEmpty()) {
-                    val built =
-                        coroutineScope {
-                            decoded.map { (tileKey, vectors) ->
-                                async(Dispatchers.Default) {
-                                    try {
-                                        runInterruptible {
-                                            measureHome(HomeWork.Layer) {
-                                                MapLayer.rasterizeTile(tileKey, vectors, density)
-                                            }
+                    delay(80)
+                    // Read SQLite sequentially over the single read-only connection, then rasterize tiles in parallel.
+                    val (labels, decoded) =
+                        runInterruptible(Dispatchers.IO) {
+                            val l =
+                                cachedLabels
+                                    ?: measureHome(HomeWork.Layer) { mapStore.labels(key.bounds, 450) }
+                            val missing = wanted.filter { tileCache.get(it) == null }
+                            val vectors =
+                                missing.map { tileKey ->
+                                    tileKey to
+                                        measureHome(HomeWork.Layer) {
+                                            MapLayer.loadTileVectors(mapStore, tileKey)
                                         }
-                                    } finally {
-                                        MapLayer.recycleTileVectors(vectors)
-                                    }
                                 }
-                            }.awaitAll()
+                            l to vectors
                         }
-                    for (tile in built) tileCache.put(tile.key, tile)
+                    if (cachedLabels == null) labelCache.put(key, labels)
+                    resolvedLabels = labels
+                    if (decoded.isNotEmpty()) rasterizeBatch(decoded, recordWork = true)
+                    scene =
+                        StreetScene(
+                            checkNotNull(expandCachedTiles(wanted, tileCache::get)),
+                            labels,
+                        )
                 }
-                scene =
-                    StreetScene(
-                        wanted.map { checkNotNull(tileCache.get(it)) },
-                        labels,
-                    )
+                val prefetch = ringPrefetchKeys(wanted).filter { tileCache.get(it) == null }
+                if (prefetch.isNotEmpty()) {
+                    delay(120)
+                    val ringVectors =
+                        runInterruptible(Dispatchers.IO) {
+                            prefetch.map { tileKey ->
+                                tileKey to MapLayer.loadTileVectors(mapStore, tileKey)
+                            }
+                        }
+                    rasterizeBatch(ringVectors, recordWork = false)
+                    expandCachedTiles(wanted, tileCache::get)?.let { expanded ->
+                        scene = StreetScene(expanded, resolvedLabels ?: scene?.labels.orEmpty())
+                    }
+                }
             }
     }
     if (coincident.isNotEmpty()) {
@@ -729,7 +745,16 @@ internal fun RouteMap(
                     )
                     if (showAllStations) {
                         val visible = markers.value
+                        val pad = 18.dp.toPx() * camera.widthMetres / size.width
+                        val cull =
+                            GeoBounds(
+                                view.west - pad / METRES_PER_LON,
+                                view.south - pad / METRES_PER_LAT,
+                                view.east + pad / METRES_PER_LON,
+                                view.north + pad / METRES_PER_LAT,
+                            )
                         for ((marker, position) in visible.displaced) {
+                            if (!cull.contains(position) && !cull.contains(marker.centre)) continue
                             drawLine(
                                 rideColor(marker.city),
                                 camera.offset(marker.centre, size),
@@ -738,6 +763,7 @@ internal fun RouteMap(
                             )
                         }
                         for ((marker, position) in visible.all) {
+                            if (!cull.contains(position)) continue
                             val pos = camera.offset(position, size)
                             val radius = marker.radiusDp.dp.toPx()
                             drawCircle(Color.White, radius + 1.dp.toPx(), pos)
@@ -841,9 +867,7 @@ internal fun RouteMap(
                     }
                 if (route != null || picking != null) {
                     route
-                        ?.takeIf {
-                            it.fare == 0 || it.legs.any { leg -> leg.mode == TravelMode.Ride }
-                        }
+                        ?.takeIf(::shouldShowReturnPin)
                         ?.returnStation
                         ?.let {
                             drawPin(

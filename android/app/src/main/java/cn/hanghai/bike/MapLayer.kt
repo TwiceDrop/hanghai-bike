@@ -98,23 +98,100 @@ internal fun visibleTileKeys(
     }
 }
 
-internal data class LayerKey(val centre: GeoPoint, val bounds: GeoBounds, val detail: Int) {
+internal data class LayerKey(val centre: GeoPoint, val bounds: GeoBounds) {
     companion object {
         fun forStreetView(centre: GeoPoint, width: Double, ratio: Double): LayerKey? {
-            if (width >= 18_000 || ratio <= 0.0) return null
+            if (width >= 18_000 || ratio <= 0.0 || !ratio.isFinite()) return null
             val bucket = 2.0.pow(floor(ln(width) / ln(2.0)))
             val step = bucket / 2
+            val bucketRatio = ceil((ratio * 4.0).coerceAtLeast(1.0)) / 4.0
             val x = step / METRES_PER_LON
             val y = step / METRES_PER_LAT
             val p = GeoPoint((floor(centre.lon / x) + 0.5) * x, (floor(centre.lat / y) + 0.5) * y)
             val w = (bucket + step) / METRES_PER_LON
-            val h = (bucket * ratio + step) / METRES_PER_LAT
-            return LayerKey(
-                p,
-                GeoBounds(p.lon - w, p.lat - h, p.lon + w, p.lat + h),
-                streetDetailForWidth(width),
-            )
+            val h = (bucket * bucketRatio + step) / METRES_PER_LAT
+            return LayerKey(p, GeoBounds(p.lon - w, p.lat - h, p.lon + w, p.lat + h))
         }
+    }
+}
+
+internal fun expandCachedTileKeys(
+    wanted: List<StreetTileKey>,
+    contains: (StreetTileKey) -> Boolean,
+): List<StreetTileKey> {
+    if (wanted.isEmpty()) return emptyList()
+    val first = wanted.first()
+    val last = wanted.last()
+    var minX = first.tx
+    var maxX = last.tx
+    var minY = first.ty
+    var maxY = last.ty
+    for (key in wanted) {
+        if (!contains(key)) return emptyList()
+    }
+    fun tryWest(): Boolean {
+        val col = minX - 1
+        for (ty in minY..maxY) if (!contains(first.copy(tx = col, ty = ty))) return false
+        minX = col
+        return true
+    }
+    fun tryEast(): Boolean {
+        val col = maxX + 1
+        for (ty in minY..maxY) if (!contains(first.copy(tx = col, ty = ty))) return false
+        maxX = col
+        return true
+    }
+    fun trySouth(): Boolean {
+        val row = minY - 1
+        for (tx in minX..maxX) if (!contains(first.copy(tx = tx, ty = row))) return false
+        minY = row
+        return true
+    }
+    fun tryNorth(): Boolean {
+        val row = maxY + 1
+        for (tx in minX..maxX) if (!contains(first.copy(tx = tx, ty = row))) return false
+        maxY = row
+        return true
+    }
+    tryWest()
+    tryEast()
+    trySouth()
+    tryNorth()
+    return buildList((maxX - minX + 1) * (maxY - minY + 1)) {
+        for (ty in minY..maxY) for (tx in minX..maxX) {
+            add(first.copy(tx = tx, ty = ty))
+        }
+    }
+}
+
+internal fun expandCachedTiles(
+    wanted: List<StreetTileKey>,
+    get: (StreetTileKey) -> StreetTile?,
+): List<StreetTile>? {
+    if (wanted.isEmpty()) return emptyList()
+    val keys = expandCachedTileKeys(wanted) { get(it) != null }
+    if (keys.isEmpty()) return null
+    return keys.map { checkNotNull(get(it)) }
+}
+
+internal fun ringPrefetchKeys(wanted: List<StreetTileKey>, maxTotal: Int = 30): List<StreetTileKey> {
+    if (wanted.isEmpty()) return emptyList()
+    val first = wanted.first()
+    val last = wanted.last()
+    val cols = last.tx - first.tx + 1
+    val rows = last.ty - first.ty + 1
+    if ((cols + 2) * (rows + 2) > maxTotal) return emptyList()
+    return buildList((cols + 2) * (rows + 2) - wanted.size) {
+        val minX = first.tx - 1
+        val maxX = last.tx + 1
+        val minY = first.ty - 1
+        val maxY = last.ty + 1
+        for (tx in minX..maxX) add(first.copy(tx = tx, ty = minY))
+        for (ty in first.ty..last.ty) {
+            add(first.copy(tx = minX, ty = ty))
+            add(first.copy(tx = maxX, ty = ty))
+        }
+        for (tx in minX..maxX) add(first.copy(tx = tx, ty = maxY))
     }
 }
 
@@ -132,6 +209,18 @@ internal class MapLayer private constructor() {
             }
         }
 
+        private fun readVarUInt(blob: ByteArray, start: Int): Long {
+            var pos = start
+            var result = 0
+            var shift = 0
+            while (true) {
+                val byte = blob[pos++].toInt() and 255
+                result = result or ((byte and 127) shl shift)
+                if (byte < 128) return (pos.toLong() shl 32) or (result.toLong() and 0xffffffffL)
+                shift += 7
+            }
+        }
+
         private fun decodePaths(
             store: CityMap,
             bounds: GeoBounds,
@@ -139,35 +228,35 @@ internal class MapLayer private constructor() {
             detail: Int,
         ): Array<Path> {
             val paths = acquirePaths()
+            val centreLon = centre.lon
+            val centreLat = centre.lat
             try {
                 store.geometry(bounds, detail) { kind, blob ->
+                    val target = paths[kind]
                     var pos = 0
-                    fun uint(): Int {
-                        var result = 0
-                        var shift = 0
-                        while (true) {
-                            val byte = blob[pos++].toInt() and 255
-                            result = result or ((byte and 127) shl shift)
-                            if (byte < 128) return result
-                            shift += 7
-                        }
-                    }
-                    fun delta(): Int {
-                        val n = uint()
-                        return (n ushr 1) xor -(n and 1)
-                    }
-                    while (pos < blob.size) {
-                        val count = uint()
+                    val size = blob.size
+                    while (pos < size) {
+                        val packedCount = readVarUInt(blob, pos)
+                        val count = packedCount.toInt()
+                        pos = (packedCount ushr 32).toInt()
                         var lon = 0
                         var lat = 0
-                        repeat(count) { i ->
-                            lon += delta()
-                            lat += delta()
-                            val x = ((lon / 1e6 - centre.lon) * METRES_PER_LON).toFloat()
-                            val y = ((centre.lat - lat / 1e6) * METRES_PER_LAT).toFloat()
-                            if (i == 0) paths[kind].moveTo(x, y) else paths[kind].lineTo(x, y)
+                        for (i in 0 until count) {
+                            val packedLon = readVarUInt(blob, pos)
+                            val nLon = packedLon.toInt()
+                            pos = (packedLon ushr 32).toInt()
+                            lon += (nLon ushr 1) xor -(nLon and 1)
+
+                            val packedLat = readVarUInt(blob, pos)
+                            val nLat = packedLat.toInt()
+                            pos = (packedLat ushr 32).toInt()
+                            lat += (nLat ushr 1) xor -(nLat and 1)
+
+                            val x = ((lon / 1e6 - centreLon) * METRES_PER_LON).toFloat()
+                            val y = ((centreLat - lat / 1e6) * METRES_PER_LAT).toFloat()
+                            if (i == 0) target.moveTo(x, y) else target.lineTo(x, y)
                         }
-                        if (kind in 1..4) paths[kind].close()
+                        if (kind in 1..4) target.close()
                     }
                 }
                 return paths
@@ -213,18 +302,24 @@ internal class MapLayer private constructor() {
                     translate(centreOnScreen.x, centreOnScreen.y)
                     scale(pixelsPerMetre, pixelsPerMetre, Offset.Zero)
                 }) {
+                    fun fill(kind: Int, day: Long, night: Long) {
+                        val path = paths[kind]
+                        if (!path.isEmpty) drawPath(path, ink(day, night))
+                    }
                     fun line(kind: Int, day: Long, night: Long, dp: Float) {
                         if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                        val path = paths[kind]
+                        if (path.isEmpty) return
                         drawPath(
-                            paths[kind],
+                            path,
                             ink(day, night),
                             style = Stroke(dp.dp.toPx() / pixelsPerMetre, cap = StrokeCap.Round),
                         )
                     }
-                    drawPath(paths[3], ink(0xffe1e5dc, 0xff313a34))
-                    drawPath(paths[2], ink(0xffcddfc4, 0xff304635))
-                    drawPath(paths[1], ink(0xffb9dcea, 0xff28454b))
-                    drawPath(paths[4], ink(0xffd6cec0, 0xff485048))
+                    fill(3, 0xffe1e5dc, 0xff313a34)
+                    fill(2, 0xffcddfc4, 0xff304635)
+                    fill(1, 0xffb9dcea, 0xff28454b)
+                    fill(4, 0xffd6cec0, 0xff485048)
                     line(0, 0xffc2c6ba, 0xff455147, 0.7f)
                     line(5, 0xff97c6d5, 0xff305962, 1.3f)
                     line(6, 0xfffafbf5, 0xff566258, 1.8f)
@@ -251,6 +346,7 @@ internal class StreetScene(
 ) {
     // visibleTileKeys emits the complete rectangle from south-west to north-east.
     fun covers(view: GeoBounds): Boolean {
+        if (tiles.isEmpty()) return false
         val sw = tiles.first().bounds
         val ne = tiles.last().bounds
         return sw.west <= view.west && sw.south <= view.south &&

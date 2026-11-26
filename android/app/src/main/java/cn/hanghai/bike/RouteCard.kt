@@ -79,7 +79,11 @@ internal data class RentalRelay(
     fun followingTargets(legs: List<JourneyLeg>) = followingLegs.map { legs[it].to.name }
 
     fun afterReset(legs: List<JourneyLeg>, timer: RideTimerSnapshot): RentalRelay? {
-        if (timer.startedElapsedMs == startedElapsedMs) return this
+        val previous = legs.getOrNull(currentLeg)?.takeIf { it.mode == TravelMode.Ride } ?: return null
+        if (followingLegs.any { it <= currentLeg || legs.getOrNull(it)?.mode != TravelMode.Ride })
+            return null
+        if (timer.startedElapsedMs == startedElapsedMs)
+            return takeIf { previous.to.name == timer.targetStation }
         val consumed = followingLegs.size - timer.followingTargets.size
         if (consumed < 0) return null
         val current = if (consumed == 0) currentLeg else followingLegs[consumed - 1]
@@ -95,6 +99,121 @@ internal data class RentalRelay(
         return if (consumed > 0) listOf(currentLeg) + followingLegs.take(consumed - 1)
         else emptyList()
     }
+}
+
+/** Stable across re-planning and recreation when the same ordered legs are available. */
+internal fun Journey.relayRouteKey(): String = buildString {
+    fun text(value: String) {
+        append(value.length).append(':').append(value)
+    }
+    fun place(value: Place) {
+        text(value.stationId.orEmpty())
+        text(value.name)
+        append(value.point.lon).append(',').append(value.point.lat).append('|')
+    }
+    append(fare).append('|').append(rentalTiming.rideLimitMinutes).append('|')
+    text(rentalTiming.pace.name)
+    text(rentalTiming.style.name)
+    place(origin)
+    place(destination)
+    for (leg in legs) {
+        text(leg.mode.name)
+        place(leg.from)
+        place(leg.to)
+        text(leg.train?.line.orEmpty())
+        append(leg.renewAfter).append('|')
+    }
+}
+
+internal data class BoundRentalRelay(val fare: Int, val routeKey: String, val relay: RentalRelay)
+
+internal sealed interface RentalSyncResult {
+    data object Waiting : RentalSyncResult
+
+    data object Cleared : RentalSyncResult
+
+    data class Active(
+        val bound: BoundRentalRelay,
+        val returnedLegs: List<Int>,
+        val followingTargets: List<String>,
+    ) : RentalSyncResult
+}
+
+internal fun syncRentalRelay(
+    tracked: BoundRentalRelay?,
+    timer: RideTimerSnapshot?,
+    timerLoaded: Boolean,
+    ownerPlan: Journey?,
+    relayForOwner: RelayProgress,
+): RentalSyncResult {
+    if (tracked == null || !timerLoaded) return RentalSyncResult.Waiting
+    val running = timer ?: return RentalSyncResult.Cleared
+    val plan = ownerPlan ?: return RentalSyncResult.Waiting
+    if (plan.fare != tracked.fare || plan.relayRouteKey() != tracked.routeKey)
+        return RentalSyncResult.Cleared
+    val legs = plan.legs
+    val current = tracked.relay.afterReset(legs, running) ?: return RentalSyncResult.Cleared
+    val returned = tracked.relay.returnedBefore(current)
+    val progressed = relayForOwner.completeReturned(returned, legs.size)
+    val updated = current.copy(followingLegs = progressed.followingRentalLegs(legs, current.currentLeg))
+    return RentalSyncResult.Active(
+        bound = tracked.copy(relay = updated),
+        returnedLegs = returned,
+        followingTargets = updated.followingTargets(legs),
+    )
+}
+
+internal fun encodeRelayMap(relays: Map<String, RelayProgress>): List<Any> {
+    if (relays.isEmpty()) return emptyList()
+    return buildList {
+        add(relays.size)
+        for ((routeKey, progress) in relays) {
+            add(routeKey)
+            add(progress.activeLeg ?: -1)
+            add(progress.completedLegs.size)
+            for (leg in progress.completedLegs) add(leg)
+        }
+    }
+}
+
+internal fun decodeRelayMap(encoded: List<Any>): Map<String, RelayProgress> {
+    val count = encoded.firstOrNull() as? Int ?: return emptyMap()
+    if (count !in 0..(encoded.size - 1) / 3) return emptyMap()
+    var pos = 1
+    return buildMap(count) {
+        repeat(count) {
+            val routeKey = encoded.getOrNull(pos++) as? String ?: return emptyMap()
+            val active = encoded.getOrNull(pos++) as? Int ?: return emptyMap()
+            val doneCount = encoded.getOrNull(pos++) as? Int ?: return emptyMap()
+            if (doneCount !in 0..(encoded.size - pos)) return emptyMap()
+            val done =
+                buildSet(doneCount) {
+                    repeat(doneCount) {
+                        add(encoded[pos++] as? Int ?: return emptyMap())
+                    }
+                }
+            put(routeKey, RelayProgress(active.takeIf { it >= 0 }, done))
+        }
+    }
+}
+
+internal fun encodeBoundRelay(bound: BoundRentalRelay): List<Any> =
+    buildList(4 + bound.relay.followingLegs.size) {
+        add(bound.fare)
+        add(bound.routeKey)
+        add(bound.relay.startedElapsedMs)
+        add(bound.relay.currentLeg)
+        addAll(bound.relay.followingLegs)
+    }
+
+internal fun decodeBoundRelay(encoded: List<Any>): BoundRentalRelay? {
+    if (encoded.size < 4) return null
+    val fare = encoded[0] as? Int ?: return null
+    val routeKey = encoded[1] as? String ?: return null
+    val started = encoded[2] as? Long ?: return null
+    val currentLeg = encoded[3] as? Int ?: return null
+    val following = encoded.subList(4, encoded.size).map { it as? Int ?: return null }
+    return BoundRentalRelay(fare, routeKey, RentalRelay(started, currentLeg, following))
 }
 
 @Composable
