@@ -106,9 +106,16 @@ constructor(val points: List<GeoPoint>, val metres: Double, val straightLine: Bo
 
 class RoadNetwork
 private constructor(private val graph: IndexedGraph, internal val campuses: CampusAreas) {
+    private val searchPool = WorkspacePool(graph.nodeCount)
+
     private fun point(id: Int) = graph.point(id)
 
     internal fun newSearch() = SearchWorkspace(graph.nodeCount)
+
+    internal fun <T> withSearch(
+        reuse: SearchWorkspace? = null,
+        block: (SearchWorkspace) -> T,
+    ): T = searchPool.withWorkspace(reuse, block)
 
     @JvmOverloads
     fun ride(
@@ -139,66 +146,67 @@ private constructor(private val graph: IndexedGraph, internal val campuses: Camp
         }
         if (starts.isEmpty() || finishes.isEmpty()) return null
 
-        val search = reuse ?: newSearch()
-        search.reset()
-        val pages = search.pages
-        val queue = search.queue
-        for (start in starts) {
-            val cost = start.gap * 3.0
-            pages.set(start.node, cost, -1)
-            queue.add(start.node, cost, cost + graph.distance(start.node, destination))
-        }
         val finishNodes = finishes.keys.toIntArray()
         val finishGaps = finishNodes.map { finishes.getValue(it) }.toDoubleArray()
-        var best = Double.POSITIVE_INFINITY
-        var end = -1
-        var visited = 0
-        while (queue.size > 0) {
-            if (Thread.currentThread().isInterrupted) throw InterruptedException()
-            if (queue.score >= best) break
-            val node = queue.node
-            val current = queue.cost
-            queue.remove()
-            if (current != pages.cost(node)) continue
-            if (++visited > maxVisited) return null
-            val finish =
-                if (finishNodes.size == 1) (if (node == finishNodes[0]) 0 else -1)
-                else finishNodes.indexOf(node)
-            if (finish >= 0 && current + finishGaps[finish] * 3.0 < best) {
-                best = current + finishGaps[finish] * 3.0
-                end = node
+        return withSearch(reuse) { search ->
+            search.reset()
+            val pages = search.pages
+            val queue = search.queue
+            for (start in starts) {
+                val cost = start.gap * 3.0
+                pages.set(start.node, cost, -1)
+                queue.add(start.node, cost, cost + graph.distance(start.node, destination))
             }
-            for (edge in graph.edgeStart(node) until graph.edgeStart(node + 1)) {
-                val packed = graph.edge(edge)
-                val candidate = packed ushr 3
-                val cost = current + graph.distance(node, candidate) * weights[packed and 7]
-                if (cost < pages.cost(candidate)) {
-                    pages.set(candidate, cost, node)
-                    queue.add(candidate, cost, cost + graph.distance(candidate, destination))
+            var best = Double.POSITIVE_INFINITY
+            var end = -1
+            var visited = 0
+            while (queue.size > 0) {
+                if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                if (queue.score >= best) break
+                val node = queue.node
+                val current = queue.cost
+                queue.remove()
+                if (current != pages.cost(node)) continue
+                if (++visited > maxVisited) return@withSearch null
+                val finish =
+                    if (finishNodes.size == 1) (if (node == finishNodes[0]) 0 else -1)
+                    else finishNodes.indexOf(node)
+                if (finish >= 0 && current + finishGaps[finish] * 3.0 < best) {
+                    best = current + finishGaps[finish] * 3.0
+                    end = node
+                }
+                for (edge in graph.edgeStart(node) until graph.edgeStart(node + 1)) {
+                    val packed = graph.edge(edge)
+                    val candidate = packed ushr 3
+                    val cost = current + graph.distance(node, candidate) * weights[packed and 7]
+                    if (cost < pages.cost(candidate)) {
+                        pages.set(candidate, cost, node)
+                        queue.add(candidate, cost, cost + graph.distance(candidate, destination))
+                    }
                 }
             }
-        }
-        if (end < 0) return null
-        val points = ArrayList<GeoPoint>()
-        var node = end
-        while (node != -1) {
-            points.add(point(node))
-            node = pages.previous(node)
-        }
-        points.reverse()
-        if (points.size >= 2) {
-            val start = roadsidePoint(origin, points.first(), points[1])
-            val finish = roadsidePoint(destination, points.last(), points[points.lastIndex - 1])
-            // Two stations on one directed edge must keep their order along that edge.
-            if (
-                points.size > 2 ||
-                    points.first().distanceTo(start) <= points.first().distanceTo(finish)
-            ) {
-                points[0] = start
-                points[points.lastIndex] = finish
+            if (end < 0) return@withSearch null
+            val points = ArrayList<GeoPoint>()
+            var node = end
+            while (node != -1) {
+                points.add(point(node))
+                node = pages.previous(node)
             }
+            points.reverse()
+            if (points.size >= 2) {
+                val start = roadsidePoint(origin, points.first(), points[1])
+                val finish = roadsidePoint(destination, points.last(), points[points.lastIndex - 1])
+                // Two stations on one directed edge must keep their order along that edge.
+                if (
+                    points.size > 2 ||
+                        points.first().distanceTo(start) <= points.first().distanceTo(finish)
+                ) {
+                    points[0] = start
+                    points[points.lastIndex] = finish
+                }
+            }
+            measured(points)
         }
-        return measured(points)
     }
 
     /** A station beside a long block can join the chosen road between its mapped vertices. */
@@ -270,8 +278,14 @@ class Planner(private val catalog: Catalog, private val roads: RoadNetwork) {
     // Validated southbound approach on 仰山路 for the station served from both directions.
     // This is a station access point, never a through edge between the two carriageways.
     private val serviceCentre = catalog.byId["hn:200024339"]?.point
+    internal val outdoorStations: List<Station> = catalog.stations.filter(::outdoor)
 
     internal fun newSearch() = roads.newSearch()
+
+    internal fun <T> withSearch(
+        reuse: SearchWorkspace? = null,
+        block: (SearchWorkspace) -> T,
+    ): T = roads.withSearch(reuse, block)
 
     private fun ride(
         from: GeoPoint,
@@ -328,7 +342,7 @@ class Planner(private val catalog: Catalog, private val roads: RoadNetwork) {
     ): RoutePlan {
         check(origin.id != destination.id) { "请选择两个不同的站点" }
         check(!origin.inactive && !destination.inactive) { "起点或终点在底表中标为停用" }
-        fun bike(from: Station, to: Station) =
+        fun bike(from: Station, to: Station, search: SearchWorkspace) =
             RouteLeg(
                 from,
                 to,
@@ -336,26 +350,29 @@ class Planner(private val catalog: Catalog, private val roads: RoadNetwork) {
                     from.point,
                     to.point,
                     if (allowEstimates) 80_000 else Int.MAX_VALUE,
+                    reuse = search,
                     style = style,
                 )
                     ?: if (allowEstimates) {
                         estimate(from.point, to.point)
-                            ?: ride(from.point, to.point, Int.MAX_VALUE, style = style)
+                            ?: ride(from.point, to.point, Int.MAX_VALUE, reuse = search, style = style)
                             ?: throw NoOutdoorRoute()
                     } else error("「${from.displayName}」到「${to.displayName}」暂无可连通的离线骑行道路"),
             )
-        if (origin.city == destination.city)
-            return RoutePlan(origin, destination, listOf(bike(origin, destination)))
+        return withSearch { search ->
+            if (origin.city == destination.city)
+                return@withSearch RoutePlan(origin, destination, listOf(bike(origin, destination, search)))
 
-        val (before, after) =
-            if (origin.city == catalog.transfer.first.city) catalog.transfer
-            else catalog.transfer.second to catalog.transfer.first
-        val legs = buildList {
-            if (origin.id != before.id) add(bike(origin, before))
-            add(RouteLeg(before, after, null))
-            if (destination.id != after.id) add(bike(after, destination))
+            val (before, after) =
+                if (origin.city == catalog.transfer.first.city) catalog.transfer
+                else catalog.transfer.second to catalog.transfer.first
+            val legs = buildList {
+                if (origin.id != before.id) add(bike(origin, before, search))
+                add(RouteLeg(before, after, null))
+                if (destination.id != after.id) add(bike(after, destination, search))
+            }
+            RoutePlan(origin, destination, legs)
         }
-        return RoutePlan(origin, destination, legs)
     }
 }
 

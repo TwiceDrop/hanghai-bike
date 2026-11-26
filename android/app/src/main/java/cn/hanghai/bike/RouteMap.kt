@@ -399,7 +399,8 @@ internal fun RouteMap(
             }
         }
     var level by remember(stations) { mutableStateOf<StationOverview.Level?>(null) }
-    LaunchedEffect(stations, band) {
+    LaunchedEffect(stations, band, showAllStations) {
+        if (!showAllStations) return@LaunchedEffect
         val zoomBand = band ?: return@LaunchedEffect
         level =
             withContext(Dispatchers.Default) {
@@ -548,10 +549,14 @@ internal fun RouteMap(
                         coroutineScope {
                             decoded.map { (tileKey, vectors) ->
                                 async(Dispatchers.Default) {
-                                    runInterruptible {
-                                        measureHome(HomeWork.Layer) {
-                                            MapLayer.rasterizeTile(tileKey, vectors, density)
+                                    try {
+                                        runInterruptible {
+                                            measureHome(HomeWork.Layer) {
+                                                MapLayer.rasterizeTile(tileKey, vectors, density)
+                                            }
                                         }
+                                    } finally {
+                                        MapLayer.recycleTileVectors(vectors)
                                     }
                                 }
                             }.awaitAll()

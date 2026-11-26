@@ -120,44 +120,61 @@ internal data class LayerKey(val centre: GeoPoint, val bounds: GeoBounds, val de
 
 internal class MapLayer private constructor() {
     companion object {
+        private val pathPool = ArrayDeque<Array<Path>>(8)
+
+        private fun acquirePaths(): Array<Path> =
+            synchronized(pathPool) { pathPool.removeLastOrNull() } ?: Array(13) { Path() }
+
+        fun recycleTileVectors(paths: Array<Path>) {
+            for (path in paths) path.reset()
+            synchronized(pathPool) {
+                if (pathPool.size < 8) pathPool.addLast(paths)
+            }
+        }
+
         private fun decodePaths(
             store: CityMap,
             bounds: GeoBounds,
             centre: GeoPoint,
             detail: Int,
         ): Array<Path> {
-            val paths = Array(13) { Path() }
-            store.geometry(bounds, detail) { kind, blob ->
-                var pos = 0
-                fun uint(): Int {
-                    var result = 0
-                    var shift = 0
-                    while (true) {
-                        val byte = blob[pos++].toInt() and 255
-                        result = result or ((byte and 127) shl shift)
-                        if (byte < 128) return result
-                        shift += 7
+            val paths = acquirePaths()
+            try {
+                store.geometry(bounds, detail) { kind, blob ->
+                    var pos = 0
+                    fun uint(): Int {
+                        var result = 0
+                        var shift = 0
+                        while (true) {
+                            val byte = blob[pos++].toInt() and 255
+                            result = result or ((byte and 127) shl shift)
+                            if (byte < 128) return result
+                            shift += 7
+                        }
+                    }
+                    fun delta(): Int {
+                        val n = uint()
+                        return (n ushr 1) xor -(n and 1)
+                    }
+                    while (pos < blob.size) {
+                        val count = uint()
+                        var lon = 0
+                        var lat = 0
+                        repeat(count) { i ->
+                            lon += delta()
+                            lat += delta()
+                            val x = ((lon / 1e6 - centre.lon) * METRES_PER_LON).toFloat()
+                            val y = ((centre.lat - lat / 1e6) * METRES_PER_LAT).toFloat()
+                            if (i == 0) paths[kind].moveTo(x, y) else paths[kind].lineTo(x, y)
+                        }
+                        if (kind in 1..4) paths[kind].close()
                     }
                 }
-                fun delta(): Int {
-                    val n = uint()
-                    return (n ushr 1) xor -(n and 1)
-                }
-                while (pos < blob.size) {
-                    val count = uint()
-                    var lon = 0
-                    var lat = 0
-                    repeat(count) { i ->
-                        lon += delta()
-                        lat += delta()
-                        val x = ((lon / 1e6 - centre.lon) * METRES_PER_LON).toFloat()
-                        val y = ((centre.lat - lat / 1e6) * METRES_PER_LAT).toFloat()
-                        if (i == 0) paths[kind].moveTo(x, y) else paths[kind].lineTo(x, y)
-                    }
-                    if (kind in 1..4) paths[kind].close()
-                }
+                return paths
+            } catch (t: Throwable) {
+                recycleTileVectors(paths)
+                throw t
             }
-            return paths
         }
 
         fun loadTileVectors(store: CityMap, key: StreetTileKey): Array<Path> =

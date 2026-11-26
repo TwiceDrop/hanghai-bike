@@ -1030,4 +1030,88 @@ class PlannerCoreTest {
             selectNearbyRailStations(doubleArrayOf(1500.0, 400.0, 950.0, 650.0, 700.0)),
         )
     }
+
+    @Test
+    fun delimitedTokenMatchersMatchSplitSemanticsAndAvoidCrossTokenBleed() {
+        val sample = "西湖区|灵隐寺|lingyinsi|lys|"
+        assertTrue(hasExactToken(sample, "灵隐寺"))
+        assertTrue(hasExactToken(sample, "lys"))
+        assertFalse(hasExactToken(sample, "灵隐"))
+        assertFalse(hasExactToken(sample, "寺|ling"))
+
+        assertTrue(hasPrefixToken(sample, "灵隐"))
+        assertTrue(hasPrefixToken(sample, "ling"))
+        assertFalse(hasPrefixToken(sample, "隐寺"))
+
+        assertTrue(hasNearToken(sample, "灵隐伺"))
+        assertTrue(hasNearToken(sample, "lingyins"))
+        // Adjacent characters separated by '|' must never be treated as a single token match.
+        assertFalse(hasNearToken("ab|cd", "bc"))
+        assertFalse(hasNearToken("灵隐|西湖", "隐西"))
+        assertTrue(nearName("灵隐伺", "西湖区灵隐寺"))
+
+        val nearSql = nearestPlaceQuery()
+        assertTrue(nearSql.startsWith("SELECT $PLACE_COLUMNS FROM places p WHERE "))
+        assertFalse(nearSql.contains("ORDER BY"))
+        assertFalse(nearSql.contains("LIMIT"))
+    }
+
+    @Test
+    fun workspacePoolReusesReleasedInstancesEvenAfterInterruptions() {
+        val pool = WorkspacePool(nodeCount = 1025, maxRetained = 2)
+        val first = pool.withWorkspace { ws ->
+            ws.queue.add(1, 2.0, 3.0)
+            ws.pages.set(512, 4.0, 1)
+            ws
+        }
+        // Released workspace has an empty frontier queue and is reused next.
+        assertEquals(0, first.queue.size)
+        val reused = pool.withWorkspace { ws ->
+            assertSame(first, ws)
+            ws.reset()
+            assertEquals(Double.POSITIVE_INFINITY, ws.pages.cost(512), 0.0)
+            ws
+        }
+        assertSame(first, reused)
+
+        // Nested/concurrent acquires spill cleanly beyond maxRetained without deadlock or aliasing.
+        val a = pool.acquire()
+        val b = pool.acquire()
+        val c = pool.acquire()
+        assertNotSame(a, b)
+        assertNotSame(b, c)
+        lateinit var interrupted: SearchWorkspace
+        assertThrows(InterruptedException::class.java) {
+            pool.withWorkspace(reuse = null) { ws ->
+                interrupted = ws
+                ws.queue.add(7, 1.0, 1.0)
+                throw InterruptedException("cancelled")
+            }
+        }
+        pool.release(a)
+        pool.release(b)
+        pool.release(c)
+        // The interrupted search had already returned one workspace to the two-slot pool.
+        assertSame(a, pool.acquire())
+        val recycled = pool.acquire()
+        assertSame(interrupted, recycled)
+        assertEquals(0, recycled.queue.size)
+        val overflow = pool.acquire()
+        assertNotSame(b, overflow)
+        assertNotSame(c, overflow)
+    }
+
+    @Test
+    fun locationPollingRespectsIndoorCooldownAndFreshPrecisionBounds() {
+        val sec = 1_000_000_000L
+        assertTrue(shouldPollLocation(lastPollElapsedNs = null, nowElapsedNs = 100 * sec, fixAgeNs = null, errorMetres = null))
+        assertFalse(shouldPollLocation(lastPollElapsedNs = 80 * sec, nowElapsedNs = 100 * sec, fixAgeNs = 10 * sec, errorMetres = 50f))
+        // Recent usable indoor fix (~100 m) inside the 45 s cooldown avoids immediate GPS spin-up.
+        assertFalse(shouldPollLocation(lastPollElapsedNs = 80 * sec, nowElapsedNs = 100 * sec, fixAgeNs = 10 * sec, errorMetres = 100f))
+        // Same indoor fix once 45 s cooldown elapses can look for a sharper GPS fix again.
+        assertTrue(shouldPollLocation(lastPollElapsedNs = 50 * sec, nowElapsedNs = 100 * sec, fixAgeNs = 10 * sec, errorMetres = 100f))
+        // Coarse >150 m or stale (>120 s) fixes still trigger polling immediately.
+        assertTrue(shouldPollLocation(lastPollElapsedNs = 90 * sec, nowElapsedNs = 100 * sec, fixAgeNs = 10 * sec, errorMetres = 200f))
+        assertTrue(shouldPollLocation(lastPollElapsedNs = 90 * sec, nowElapsedNs = 100 * sec, fixAgeNs = 130 * sec, errorMetres = 50f))
+    }
 }

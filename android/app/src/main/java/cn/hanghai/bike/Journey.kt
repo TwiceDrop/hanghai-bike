@@ -100,7 +100,7 @@ class JourneyPlanner(
     data class NearbyStation(val station: Station, val walk: RidePath)
 
     private val renewals = RentalStops(catalog, bikes)
-    private val active = catalog.stations.filter(bikes::outdoor)
+    private val active = bikes.outdoorStations
 
     private fun nearest(
         from: GeoPoint,
@@ -125,25 +125,27 @@ class JourneyPlanner(
         val closest = nearest(from, avoided, excludeStationId).take(10).toList()
         if (closest.isEmpty()) return emptyList()
         val start = walks.anchor(from)
-        val search = walks.newSearch()
         val best = ArrayList<NearbyStation>(limit + 1)
-        for ((station, direct) in closest) {
-            if (Thread.currentThread().isInterrupted) throw InterruptedException()
-            val cutoff = if (best.size >= limit) best[limit - 1].walk.metres else Double.POSITIVE_INFINITY
-            if (direct >= cutoff) break
-            val walk =
-                walks.path(
-                    from,
-                    station.point,
-                    minOf(walkLimit(direct), cutoff),
-                    start,
-                    walks.anchor(station.point),
-                    search,
-                )
-            if (walk != null) {
-                best.add(NearbyStation(station, walk))
-                best.sortBy { it.walk.metres }
-                if (best.size > limit) best.removeAt(limit)
+        walks.withSearch { search ->
+            for ((station, direct) in closest) {
+                if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                val cutoff =
+                    if (best.size >= limit) best[limit - 1].walk.metres else Double.POSITIVE_INFINITY
+                if (direct >= cutoff) break
+                val walk =
+                    walks.path(
+                        from,
+                        station.point,
+                        minOf(walkLimit(direct), cutoff),
+                        start,
+                        walks.anchor(station.point),
+                        search,
+                    )
+                if (walk != null) {
+                    best.add(NearbyStation(station, walk))
+                    best.sortBy { it.walk.metres }
+                    if (best.size > limit) best.removeAt(limit)
+                }
             }
         }
         if (best.isNotEmpty()) return best
@@ -168,34 +170,35 @@ class JourneyPlanner(
             else eligible
         val first = candidates.firstOrNull() ?: throw NoOutdoorRoute()
         val sharedAnchor = walks.anchor(place.point)
-        val search = walks.newSearch()
         var best: NearbyStation? = null
         // Prefer an actual pedestrian route. Bound graph work even for a pin on an island or
         // outside the map.
-        for ((station, direct) in candidates) {
-            val bestMetres = best?.walk?.metres ?: Double.POSITIVE_INFINITY
-            if (direct >= bestMetres || direct > MAX_ACCESS_DISTANCE) break
-            val limit = minOf(walkLimit(direct), bestMetres)
-            val route =
-                if (leaving)
-                    walks.path(
-                        place.point,
-                        station.point,
-                        limit,
-                        sharedAnchor,
-                        walks.anchor(station.point),
-                        search,
-                    )
-                else
-                    walks.path(
-                        station.point,
-                        place.point,
-                        limit,
-                        walks.anchor(station.point),
-                        sharedAnchor,
-                        search,
-                    )
-            if (route != null && route.metres < bestMetres) best = NearbyStation(station, route)
+        walks.withSearch { search ->
+            for ((station, direct) in candidates) {
+                val bestMetres = best?.walk?.metres ?: Double.POSITIVE_INFINITY
+                if (direct >= bestMetres || direct > MAX_ACCESS_DISTANCE) break
+                val limit = minOf(walkLimit(direct), bestMetres)
+                val route =
+                    if (leaving)
+                        walks.path(
+                            place.point,
+                            station.point,
+                            limit,
+                            sharedAnchor,
+                            walks.anchor(station.point),
+                            search,
+                        )
+                    else
+                        walks.path(
+                            station.point,
+                            place.point,
+                            limit,
+                            walks.anchor(station.point),
+                            sharedAnchor,
+                            search,
+                        )
+                if (route != null && route.metres < bestMetres) best = NearbyStation(station, route)
+            }
         }
         return best
             ?: NearbyStation(
@@ -203,6 +206,14 @@ class JourneyPlanner(
                 if (leaving) RidePath.unverified(place.point, first.first.point)
                 else RidePath.unverified(first.first.point, place.point),
             )
+    }
+
+    private fun minDockWalkDistance(place: Place, avoided: Set<String>): Double? {
+        val exact = place.stationId?.let(catalog.byId::get)
+        if (exact != null && exact.id !in avoided && bikes.outdoor(exact)) return 0.0
+        val first = nearest(place.point, avoided).firstOrNull()?.second
+        if (first != null && first <= MAX_ACCESS_DISTANCE) return first
+        return if (avoided.isNotEmpty()) nearest(place.point).firstOrNull()?.second else null
     }
 
     internal fun railAccess(
@@ -213,6 +224,23 @@ class JourneyPlanner(
     ): List<JourneyLeg> {
         val distance = from.point.distanceTo(to.point)
         if (distance < 1) return emptyList()
+        if (distance <= 1500.0) {
+            val dFrom = minDockWalkDistance(from, avoided)
+            val dTo = minDockWalkDistance(to, avoided)
+            if (dFrom != null && dTo != null) {
+                val lowerMinutes =
+                    (dFrom + dTo) / WALK_METRES_PER_MINUTE +
+                        (distance - dFrom - dTo).coerceAtLeast(0.0) / timing.pace.metresPerMinute
+                val fastWalkLimit = minOf(5000.0, lowerMinutes * WALK_METRES_PER_MINUTE)
+                if (distance <= fastWalkLimit) {
+                    val walk = walks.path(from.point, to.point, fastWalkLimit)
+                    // The search bound excludes the distances between the pins and the graph.
+                    if (walk != null && walk.metres <= fastWalkLimit) {
+                        return listOf(JourneyLeg(from, to, TravelMode.Walk, walk))
+                    }
+                }
+            }
+        }
         val rental = plan(from, to, timing, avoided)
         if (rental.legs.none { it.mode == TravelMode.Ride }) return rental.legs
 
