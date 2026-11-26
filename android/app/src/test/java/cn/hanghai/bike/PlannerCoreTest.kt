@@ -1344,4 +1344,67 @@ class PlannerCoreTest {
             )
         )
     }
+
+    @Test
+    fun rideTimerButtonAllowsSwitchingToAnotherRouteButHidesOnBoundRoute() {
+        assertEquals("开始免费计时", rideTimerButtonLabel(timerRunning = false, timerBoundToRoute = false))
+        assertEquals("开始免费计时", rideTimerButtonLabel(timerRunning = false, timerBoundToRoute = true))
+        assertEquals("切换计时到此段", rideTimerButtonLabel(timerRunning = true, timerBoundToRoute = false))
+        assertNull(rideTimerButtonLabel(timerRunning = true, timerBoundToRoute = true))
+    }
+
+    @Test
+    fun segmentBlocksRingsHandlesZeroOneTwoAndManyIntersections() {
+        val triangle = arrayOf(intArrayOf(0, 0, 100, 0, 0, 100))
+        // 0 cuts with both endpoints on triangle boundary -> midpoint strictly inside -> true.
+        assertTrue(segmentBlocksRings(triangle, 50, 0, 0, 50))
+        // 1 cut: (-10, 0) outside to (50, 50) on hypotenuse crosses x=0 once -> second sub-segment inside -> true.
+        assertTrue(segmentBlocksRings(triangle, -10, 0, 50, 50))
+        // 1 cut grazing vertex/hypotenuse while staying completely outside -> false.
+        assertFalse(segmentBlocksRings(triangle, 60, 60, 120, -20))
+
+        // Concave comb polygon testing 0, 2, and >8 edge intersections without List/Double boxing.
+        val comb =
+            arrayOf(
+                intArrayOf(
+                    0, 0,
+                    100, 0,
+                    100, 100,
+                    80, 100,
+                    80, 20,
+                    60, 20,
+                    60, 100,
+                    40, 100,
+                    40, 20,
+                    20, 20,
+                    20, 100,
+                    0, 100,
+                )
+            )
+        assertFalse(segmentBlocksRings(comb, -10, 110, 110, 110))
+        assertTrue(segmentBlocksRings(comb, -10, 60, 110, 60))
+        assertTrue(segmentBlocksRings(comb, -5, 50, 25, 50))
+        assertFalse(segmentBlocksRings(comb, 25, 50, 35, 50))
+    }
+
+    @Test
+    fun buildLatinQueryAndFinishTargetsMatchPreviousSemantics() {
+        val map = mapOf('西' to "xi", '湖' to "hu")
+        assertEquals("xi1a", buildLatinQuery("西1a", map::get))
+        assertEquals("xihu广场", buildLatinQuery("西湖广场", map::get))
+        assertEquals("", buildLatinQuery("", map::get))
+
+        val candidates = listOf(IndexedGraph.Candidate(10, 25.0), IndexedGraph.Candidate(20, 40.0))
+        val mergedReplace = collectFinishTargets(candidates, extraNode = 10, extraGap = 5.0)
+        assertArrayEquals(intArrayOf(10, 20), mergedReplace.nodes)
+        assertArrayEquals(doubleArrayOf(5.0, 40.0), mergedReplace.gaps, 0.0)
+
+        val mergedAppend = collectFinishTargets(candidates, extraNode = 30, extraGap = 12.0)
+        assertArrayEquals(intArrayOf(10, 20, 30), mergedAppend.nodes)
+        assertArrayEquals(doubleArrayOf(25.0, 40.0, 12.0), mergedAppend.gaps, 0.0)
+
+        val empty = collectFinishTargets(emptyList())
+        assertEquals(0, empty.nodes.size)
+        assertEquals(0, empty.gaps.size)
+    }
 }

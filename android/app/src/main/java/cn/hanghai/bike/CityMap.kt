@@ -159,10 +159,23 @@ internal fun nearestPlaceQuery(): String =
 internal fun tileRange(low: Double, high: Double): IntRange =
     floor(low * 40).toInt()..floor(high * 40).toInt()
 
+internal fun buildLatinQuery(q: String, spell: (Char) -> String?): String =
+    buildString(q.length * 4) {
+        for (i in q.indices) {
+            val ch = q[i]
+            val mapped = spell(ch)
+            if (mapped != null) append(mapped) else append(ch)
+        }
+    }
+
 @Stable
 class CityMap private constructor(private val db: SQLiteDatabase) {
     private val placeColumns = PLACE_COLUMNS
     private val searchColumns = "$placeColumns,p.aliases,p.roman"
+    private val postingsCache =
+        object : android.util.LruCache<String, IntArray>(262_144) {
+            override fun sizeOf(key: String, value: IntArray): Int = value.size.coerceAtLeast(1)
+        }
 
     private fun place(c: Cursor) =
         MapPlace(
@@ -185,27 +198,32 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
         }
     }
 
-    private fun postings(token: String): IntArray =
-        db.rawQuery("SELECT postings FROM words WHERE gram=?", arrayOf(token)).use { c ->
-            if (!c.moveToFirst()) return@use IntArray(0)
-            val bytes = c.getBlob(0)
-            val ids = IntArray(bytes.count { it >= 0 })
-            var last = 0
-            var delta = 0
-            var shift = 0
-            var i = 0
-            for (byte in bytes) {
-                val v = byte.toInt() and 255
-                delta = delta or ((v and 127) shl shift)
-                if (v < 128) {
-                    last += delta
-                    ids[i++] = last
-                    delta = 0
-                    shift = 0
-                } else shift += 7
+    private fun postings(token: String): IntArray {
+        postingsCache.get(token)?.let { return it }
+        val decoded =
+            db.rawQuery("SELECT postings FROM words WHERE gram=?", arrayOf(token)).use { c ->
+                if (!c.moveToFirst()) return@use IntArray(0)
+                val bytes = c.getBlob(0)
+                val ids = IntArray(bytes.count { it >= 0 })
+                var last = 0
+                var delta = 0
+                var shift = 0
+                var i = 0
+                for (byte in bytes) {
+                    val v = byte.toInt() and 255
+                    delta = delta or ((v and 127) shl shift)
+                    if (v < 128) {
+                        last += delta
+                        ids[i++] = last
+                        delta = 0
+                        shift = 0
+                    } else shift += 7
+                }
+                ids
             }
-            ids
-        }
+        if (decoded.size <= 131_072) postingsCache.put(token, decoded)
+        return decoded
+    }
 
     suspend fun search(input: String, around: GeoPoint?, filter: String): List<MapPlace> {
         val original = searchKey(input).take(64)
@@ -245,7 +263,7 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
         }
         suspend fun pass(q: String, regionName: String?, penalty: Int, fuzzy: Boolean) {
             val context = currentCoroutineContext()
-            val latinQuery = q.map { syllables[it] ?: it.toString() }.joinToString("")
+            val latinQuery = buildLatinQuery(q, syllables::get)
             val ids = LinkedHashSet<Int>()
             val queryForms = listOf(q, latinQuery).distinct()
             for (term in queryForms) {

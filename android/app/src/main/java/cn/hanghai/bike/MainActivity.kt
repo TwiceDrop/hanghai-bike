@@ -884,6 +884,8 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                             activeLeg = relay.activeLeg,
                             completedLegs = relay.completedLegs,
                             timerActive = timer != null,
+                            timerBoundToRoute =
+                                activeRelay?.let { it.fare == activePlan.fare && it.routeKey == key } == true,
                             onSelectLeg = { leg ->
                                 val current = relaysByRoute[key] ?: RelayProgress()
                                 relaysByRoute = relaysByRoute + (key to current.copy(activeLeg = leg))
@@ -930,13 +932,19 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             { tripText = it },
             { importingTrip = false },
         ) { start, end, planNow ->
+            val endpointsChanged =
+                (start != null && start != origin) || (end != null && end != destination)
+            val resolvedOrigin = start ?: origin
             if (start != null && (start != origin || planNow)) update(Endpoint.Origin, start)
-            if (planNow && start == null && selectedOrigin == null) selectedOrigin = origin
-            if (end != null && end != destination) update(Endpoint.Destination, end)
-            selectedFare = 0
+            if (planNow && start == null && selectedOrigin == null) selectedOrigin = resolvedOrigin
+            if (end != null && (end != destination || planNow)) update(Endpoint.Destination, end)
+            if (planNow || endpointsChanged) selectedFare = 0
             requested = planNow
             comparisonExpanded = planNow
             autoCollapseSingleFare = planNow
+            cancelPicking()
+            peek = null
+            launchError = null
             importingTrip = false
             tripText = ""
         }

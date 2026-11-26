@@ -250,6 +250,7 @@ internal fun RouteCard(
     activeLeg: Int? = null,
     completedLegs: Set<Int> = emptySet(),
     timerActive: Boolean = false,
+    timerBoundToRoute: Boolean = timerActive,
     onSelectLeg: (Int?) -> Unit = {},
     onCompleteLeg: (Int) -> Unit = {},
     onStartTimer: (String?) -> Unit = {},
@@ -258,6 +259,7 @@ internal fun RouteCard(
     plan, openNavigation, avoidedCount, transferIds, onAvoidStation, onClearAvoided,
     activeLeg, completedLegs, timerActive, onSelectLeg, onCompleteLeg, onStartTimer, onRestartRelay,
     catalogById = mapOf(plan.returnStation.id to plan.returnStation),
+    timerBoundToRoute = timerBoundToRoute,
 )
 
 @Composable
@@ -277,6 +279,7 @@ internal fun RouteCard(
     onRestartRelay: () -> Unit = {},
     catalogById: Map<String, Station>,
     onStartTimerLeg: ((Int) -> Unit)? = null,
+    timerBoundToRoute: Boolean = timerActive,
 ) {
     val dark = isSystemInDarkTheme()
     val colors = MaterialTheme.colorScheme
@@ -399,6 +402,7 @@ internal fun RouteCard(
                         catalogById = catalogById,
                         transferIds = transferIds,
                         timerActive = timerActive,
+                        timerBoundToRoute = timerBoundToRoute,
                         dark = dark,
                         openNavigation = openNavigation,
                         onSelectLeg = onSelectLeg,
