@@ -1114,4 +1114,190 @@ class PlannerCoreTest {
         assertTrue(shouldPollLocation(lastPollElapsedNs = 90 * sec, nowElapsedNs = 100 * sec, fixAgeNs = 10 * sec, errorMetres = 200f))
         assertTrue(shouldPollLocation(lastPollElapsedNs = 90 * sec, nowElapsedNs = 100 * sec, fixAgeNs = 130 * sec, errorMetres = 50f))
     }
+
+    @Test
+    fun relaySyncSurvivesFareComparisonAndPendingRestoreBeforeReset() {
+        val p = GeoPoint(120.3, 30.4)
+        fun ride(name: String) =
+            JourneyLeg(Place(p, "出发"), Place(p, name), TravelMode.Ride, RidePath(listOf(p), 500.0))
+        val dock = Station("dock", "乙站", "杭州", p, null, false, "", "", false)
+        val plan0 =
+            Journey(
+                Place(p, "出发"),
+                Place(p, "终点"),
+                dock,
+                listOf(ride("甲站"), ride("城际").copy(mode = TravelMode.Rail), ride("乙站")),
+                fare = 0,
+            )
+        val tracked = BoundRentalRelay(fare = 0, relay = RentalRelay(100L, 0, listOf(2)))
+        val initialTimer =
+            RideTimerSnapshot(100L, 1000L, 55, targetStation = "甲站", followingTargets = listOf("乙站"))
+
+        // Before LifecycleResumeEffect restores timerStore, pending restore must not clear saved relay.
+        assertEquals(
+            RentalSyncResult.Waiting,
+            syncRentalRelay(tracked, timer = null, timerLoaded = false, plan0, RelayProgress()),
+        )
+        // After rotation while the route plan is still computing, active timer preserves the relay binding.
+        assertEquals(
+            RentalSyncResult.Waiting,
+            syncRentalRelay(tracked, initialTimer, timerLoaded = true, ownerPlan = null, RelayProgress()),
+        )
+
+        // Reset triggered from notification while viewing another fare still advances the owning fare=0 plan.
+        val resetTimer =
+            RideTimerSnapshot(200L, 2000L, 55, targetStation = "乙站", followingTargets = emptyList())
+        val synced =
+            syncRentalRelay(tracked, resetTimer, timerLoaded = true, plan0, RelayProgress())
+                as RentalSyncResult.Active
+        assertEquals(0, synced.bound.fare)
+        assertEquals(2, synced.bound.relay.currentLeg)
+        assertEquals(listOf(0), synced.returnedLegs)
+        assertEquals(emptyList<String>(), synced.followingTargets)
+
+        // Stopping the timer once loaded cleanly clears the bound relay.
+        assertEquals(
+            RentalSyncResult.Cleared,
+            syncRentalRelay(tracked, timer = null, timerLoaded = true, plan0, RelayProgress()),
+        )
+
+        // Saver encoders round-trip populated and empty states cleanly.
+        val progressMap = mapOf(0 to RelayProgress(2, setOf(0, 1)), 4 to RelayProgress(null, setOf(0)))
+        assertEquals(progressMap, decodeRelayMap(encodeRelayMap(progressMap)))
+        assertEquals(emptyMap<Int, RelayProgress>(), decodeRelayMap(encodeRelayMap(emptyMap())))
+        assertEquals(tracked, decodeBoundRelay(encodeBoundRelay(tracked)))
+        assertNull(decodeBoundRelay(emptyList()))
+    }
+
+    @Test
+    fun walkOnlyZeroFareJourneyDoesNotShowReturnPin() {
+        val p = GeoPoint(120.3, 30.4)
+        val dock = Station("dock", "站点", "杭州", p, null, false, "", "", false)
+        val walkOnly =
+            Journey(
+                Place(p, "起"),
+                Place(p, "终"),
+                dock,
+                listOf(JourneyLeg(Place(p, "起"), Place(p, "终"), TravelMode.Walk, RidePath(listOf(p), 200.0))),
+                fare = 0,
+            )
+        assertFalse(shouldShowReturnPin(walkOnly))
+
+        val rideTrip =
+            walkOnly.copy(
+                legs =
+                    listOf(
+                        JourneyLeg(Place(p, "起"), dock.asPlace(), TravelMode.Ride, RidePath(listOf(p), 800.0))
+                    )
+            )
+        assertTrue(shouldShowReturnPin(rideTrip))
+    }
+
+    @Test
+    fun layerKeyBucketsAspectRatioAndExpandsOnlyCompleteCachedBorders() {
+        val center = GeoPoint(120.20, 30.25)
+        // Small viewport height changes within the same 0.25 aspect bucket reuse cached street labels.
+        assertEquals(
+            LayerKey.forStreetView(center, 1200.0, 0.52),
+            LayerKey.forStreetView(center, 1500.0, 0.74),
+        )
+        assertNotEquals(
+            LayerKey.forStreetView(center, 1200.0, 0.74),
+            LayerKey.forStreetView(center, 1200.0, 0.76),
+        )
+
+        val base = StreetTileKey(tx = 10, ty = 20, zoomBand = 10, detail = 3, dark = false)
+        val wanted =
+            listOf(
+                base,
+                base.copy(tx = 11),
+                base.copy(ty = 21),
+                base.copy(tx = 11, ty = 21),
+            )
+        val ring = ringPrefetchKeys(wanted)
+        assertEquals(12, ring.size)
+        assertEquals(12, ring.toSet().size)
+        assertTrue(ring.none { it in wanted })
+
+        val cached = wanted.toMutableSet()
+        // Partial west column must NOT expand so the stitched grid remains a full rectangle.
+        cached.add(base.copy(tx = 9, ty = 20))
+        assertEquals(wanted, expandCachedTileKeys(wanted, cached::contains))
+        // Completing the west column and east column expands horizontally to 4x2 = 8 tiles.
+        cached.add(base.copy(tx = 9, ty = 21))
+        cached.add(base.copy(tx = 12, ty = 20))
+        cached.add(base.copy(tx = 12, ty = 21))
+        val expanded = expandCachedTileKeys(wanted, cached::contains)
+        assertEquals(8, expanded.size)
+        assertEquals(9, expanded.first().tx)
+        assertEquals(20, expanded.first().ty)
+        assertEquals(12, expanded.last().tx)
+        assertEquals(21, expanded.last().ty)
+    }
+
+    @Test
+    fun stationMarkerWindowReusesCachedListsAcrossSmallPans() {
+        fun st(id: String, lon: Double, lat: Double) =
+            Station(id, id, "杭州", GeoPoint(lon, lat), null, false, "", "", false)
+        val overview =
+            StationOverview(
+                listOf(
+                    st("s1", 120.10, 30.20),
+                    st("s2", 120.20, 30.25),
+                    st("s3", 120.30, 30.30),
+                )
+            )
+        val level = overview.level(StationOverview.band(5.0))
+        val window = StationOverview.MarkerWindow()
+        val view1 = GeoBounds(120.16, 30.22, 120.24, 30.28)
+        val (all1, displaced1) = window.query(level, view1, padMetres = 20.0)
+        // Small pan inside the overscanned bounds reuses exact cached list references (zero alloc).
+        val view2 = GeoBounds(120.17, 30.23, 120.25, 30.29)
+        val (all2, displaced2) = window.query(level, view2, padMetres = 20.0)
+        assertSame(all1, all2)
+        assertSame(displaced1, displaced2)
+
+        // Panning past the overscan boundary refreshes the cached window.
+        val view3 = GeoBounds(120.26, 30.27, 120.34, 30.33)
+        val (all3, _) = window.query(level, view3, padMetres = 20.0)
+        assertNotSame(all1, all3)
+        assertTrue(all3.any { it.marker.single?.id == "s3" })
+
+        val (clearedAll, clearedDisplaced) = window.query(null, view3, padMetres = 20.0)
+        assertTrue(clearedAll.isEmpty())
+        assertTrue(clearedDisplaced.isEmpty())
+    }
+
+    @Test
+    fun splitRidePathAtMatchesFullMeasuredDistancesAcrossSplices() {
+        val shape =
+            List(40) { i ->
+                GeoPoint(120.10 + i * 0.002, 30.25 + (i % 3) * 0.0005)
+            }
+        val route = measured(shape)
+        val pivotIdx = 16
+        val pivotMetres = shape.take(pivotIdx + 1).zipWithNext { a, b -> a.distanceTo(b) }.sum()
+        val pivot = shape[pivotIdx]
+        val via = GeoPoint(pivot.lon, pivot.lat + 0.002)
+        val incoming = measured(listOf(pivot, GeoPoint(pivot.lon + 0.0005, pivot.lat + 0.001), via))
+        val outgoing = measured(listOf(via, GeoPoint(pivot.lon - 0.0005, pivot.lat + 0.001), pivot))
+
+        val (first, second) =
+            checkNotNull(
+                trySplitRidePathAt(route, pivotIdx, pivotMetres, limit = 12_000.0, incoming, outgoing)
+            )
+        assertEquals(measured(first.points).metres, first.metres, 1e-8)
+        assertEquals(measured(second.points).metres, second.metres, 1e-8)
+        assertNull(trySplitRidePathAt(route, pivotIdx, pivotMetres, limit = first.metres - 1.0, incoming, outgoing))
+        assertNull(
+            trySplitRidePathAt(
+                route.copy(metres = second.metres + 500.0),
+                pivotIdx,
+                pivotMetres,
+                limit = 12_000.0,
+                incoming,
+                outgoing,
+            )
+        )
+    }
 }

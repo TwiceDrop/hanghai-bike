@@ -105,7 +105,7 @@ internal class RentalStops(catalog: Catalog, private val bikes: Planner) {
     ): Pair<JourneyLeg, JourneyLeg>? {
         val route = leg.path
         val shape = route.points
-        val candidates = mutableListOf<Candidate>()
+        val bestByStation = LinkedHashMap<String, Candidate>()
         val stations = byCity[leg.city].orEmpty()
         val earliest = minOf(2200.0, timing.limitMetres / 3)
         var distance = 0.0
@@ -118,10 +118,16 @@ internal class RentalStops(catalog: Catalog, private val bikes: Planner) {
             for (x in cx - 1..cx + 1) for (y in cy - 1..cy + 1) for (s in
                 stations[cell(x, y)].orEmpty()) {
                 val gap = s.point.distanceTo(point)
-                if (gap <= 1250 && s.id !in avoided && at + gap <= limit)
-                    candidates.add(Candidate(s, index, gap * 3 + abs(timing.targetMetres - at)))
+                if (gap <= 1250 && s.id !in avoided && at + gap <= limit) {
+                    val cost = gap * 3 + abs(timing.targetMetres - at)
+                    val existing = bestByStation[s.id]
+                    if (existing == null || cost < existing.cost) {
+                        bestByStation[s.id] = Candidate(s, index, cost)
+                    }
+                }
             }
         }
+        var prefix = DoubleArray(0)
         if (route.straightLine) {
             val from = leg.from.point
             val to = leg.to.point
@@ -138,14 +144,16 @@ internal class RentalStops(catalog: Catalog, private val bikes: Planner) {
                 )
             }
         } else {
+            val lengths = DoubleArray(shape.size)
             for (i in 1 until shape.lastIndex) {
                 distance += shape[i - 1].distanceTo(shape[i])
+                lengths[i] = distance
                 if (distance > limit) break
                 sample(shape[i], distance, i)
             }
+            prefix = lengths
         }
-        for (c in
-            candidates.sortedBy { it.cost }.asSequence().distinctBy { it.station.id }.take(16)) {
+        for (c in bestByStation.values.sortedBy { it.cost }.take(16)) {
             val via = c.station.asPlace()
             val first: RidePath
             val second: RidePath
@@ -159,16 +167,51 @@ internal class RentalStops(catalog: Catalog, private val bikes: Planner) {
                 val incoming = bikes.connector(pivot, via.point, search, timing.style) ?: continue
                 val outgoing = bikes.connector(via.point, pivot, search, timing.style) ?: continue
                 if (incoming.metres + outgoing.metres > 2500) continue
-                first = measured(shape.take(c.index + 1) + incoming.points)
-                if (first.metres > limit) continue
-                second = measured(outgoing.points + shape.drop(c.index))
-                if (second.metres >= route.metres - 1000) continue
+                val parts =
+                    trySplitRidePathAt(
+                        route,
+                        c.index,
+                        prefix[c.index],
+                        limit,
+                        incoming,
+                        outgoing,
+                    ) ?: continue
+                first = parts.first
+                second = parts.second
             }
             return leg.copy(to = via, path = first, renewAfter = true) to
                 leg.copy(from = via, path = second)
         }
         return null
     }
+}
+
+internal fun trySplitRidePathAt(
+    route: RidePath,
+    pivotIndex: Int,
+    pivotMetres: Double,
+    limit: Double,
+    incoming: RidePath,
+    outgoing: RidePath,
+): Pair<RidePath, RidePath>? {
+    val shape = route.points
+    val pivot = shape[pivotIndex]
+    val firstMetres = pivotMetres + pivot.distanceTo(incoming.points.first()) + incoming.metres
+    if (firstMetres > limit) return null
+    val tailMetres = (route.metres - pivotMetres).coerceAtLeast(0.0)
+    val secondMetres = outgoing.metres + outgoing.points.last().distanceTo(pivot) + tailMetres
+    if (secondMetres >= route.metres - 1000) return null
+    val firstPoints =
+        buildList(pivotIndex + 1 + incoming.points.size) {
+            addAll(shape.subList(0, pivotIndex + 1))
+            addAll(incoming.points)
+        }
+    val secondPoints =
+        buildList(outgoing.points.size + shape.size - pivotIndex) {
+            addAll(outgoing.points)
+            addAll(shape.subList(pivotIndex, shape.size))
+        }
+    return RidePath(firstPoints, firstMetres) to RidePath(secondPoints, secondMetres)
 }
 
 internal fun measured(points: List<GeoPoint>) =

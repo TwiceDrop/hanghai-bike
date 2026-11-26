@@ -56,6 +56,9 @@ data class Journey(
     val points = legs.flatMap { it.path.points }
 }
 
+internal fun shouldShowReturnPin(route: Journey): Boolean =
+    route.legs.any { it.mode == TravelMode.Ride }
+
 internal enum class RouteSort(val title: String) {
     Time("按时间排序"),
     Price("按价格排序"),
