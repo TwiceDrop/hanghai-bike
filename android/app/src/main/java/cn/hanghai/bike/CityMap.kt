@@ -110,13 +110,20 @@ internal fun addFuzzyCandidates(ids: MutableSet<Int>, lists: List<IntArray>, min
     }
 }
 
+internal const val PLACE_COLUMNS =
+    "p.id,p.source,p.name,p.city,p.category,p.address,p.lon,p.lat,p.priority"
+
+internal fun labelsQuery(city: String?): String {
+    val cityCondition = if (city == null) "" else " AND p.city=?"
+    return "SELECT $PLACE_COLUMNS FROM places p WHERE lon BETWEEN ? AND ? AND lat BETWEEN ? AND ?$cityCondition ORDER BY priority DESC,id LIMIT ?"
+}
+
 internal fun tileRange(low: Double, high: Double): IntRange =
     floor(low * 40).toInt()..floor(high * 40).toInt()
 
 @Stable
 class CityMap private constructor(private val db: SQLiteDatabase) {
-    private val placeColumns =
-        "p.id,p.source,p.name,p.city,p.category,p.address,p.lon,p.lat,p.priority"
+    private val placeColumns = PLACE_COLUMNS
     private val searchColumns = "$placeColumns,p.aliases,p.roman"
 
     private fun place(c: Cursor) =
@@ -170,8 +177,8 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
             return labels(
                     GeoBounds(around.lon - .12, around.lat - .1, around.lon + .12, around.lat + .1),
                     100,
+                    region,
                 )
-                .filter { region == null || it.city == region }
                 .sortedBy { it.place.point.distanceTo(around) }
                 .take(30)
 
@@ -309,18 +316,18 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
         return result
     }
 
-    fun labels(b: GeoBounds, limit: Int): List<MapPlace> {
+    fun labels(b: GeoBounds, limit: Int, city: String? = null): List<MapPlace> {
         val result = mutableListOf<MapPlace>()
-        db.rawQuery(
-                "SELECT $placeColumns FROM places p WHERE lon BETWEEN ? AND ? AND lat BETWEEN ? AND ? ORDER BY priority DESC,id LIMIT ?",
-                arrayOf(
-                    b.west.toString(),
-                    b.east.toString(),
-                    b.south.toString(),
-                    b.north.toString(),
-                    limit.toString(),
-                ),
-            )
+        val args =
+            listOfNotNull(
+                b.west.toString(),
+                b.east.toString(),
+                b.south.toString(),
+                b.north.toString(),
+                city,
+                limit.toString(),
+            ).toTypedArray()
+        db.rawQuery(labelsQuery(city), args)
             .use { c -> while (c.moveToNext()) result += place(c) }
         return result
     }

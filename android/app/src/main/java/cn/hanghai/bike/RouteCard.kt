@@ -68,6 +68,59 @@ internal data class RelayProgress(
             (index + 1 until count).firstOrNull { it !in done } ?: relayFocus(count, null, done)
         return RelayProgress(next, done)
     }
+
+    fun advanceAfterRentalReset(
+        legs: List<JourneyLeg>,
+        returnedTarget: String?,
+        prevFollowing: List<String>,
+        nextFollowing: List<String>,
+    ): RelayProgress {
+        val consumed = prevFollowing.size - nextFollowing.size
+        if (consumed <= 0 || legs.isEmpty()) return this
+        val returnedTargets =
+            buildList(consumed) {
+                add(returnedTarget)
+                for (i in 0 until consumed - 1) add(prevFollowing.getOrNull(i))
+            }
+        var state = this
+        var cursor = 0
+        for (target in returnedTargets) {
+            val focus = relayFocus(legs.size, state.activeLeg, state.completedLegs) ?: break
+            val searchStart = maxOf(cursor, focus)
+            val fromFocus =
+                (searchStart until legs.size).firstOrNull { index ->
+                    legs[index].mode == TravelMode.Ride &&
+                        (target == null || legs[index].to.name == target)
+                }
+            if (fromFocus != null) {
+                if (fromFocus !in state.completedLegs) state = state.complete(fromFocus, legs.size)
+                cursor = fromFocus + 1
+                continue
+            }
+            val beforeFocus =
+                if (target != null && cursor < focus) {
+                    (cursor until focus).firstOrNull { index ->
+                        legs[index].mode == TravelMode.Ride && legs[index].to.name == target
+                    }
+                } else null
+            if (beforeFocus != null) {
+                if (beforeFocus !in state.completedLegs) {
+                    state = state.complete(beforeFocus, legs.size)
+                }
+                cursor = beforeFocus + 1
+            } else {
+                val fallback =
+                    (searchStart until legs.size).firstOrNull { index ->
+                        legs[index].mode == TravelMode.Ride && index !in state.completedLegs
+                    }
+                if (fallback != null) {
+                    state = state.complete(fallback, legs.size)
+                    cursor = fallback + 1
+                }
+            }
+        }
+        return state
+    }
 }
 
 @Composable
@@ -416,7 +469,15 @@ private fun RouteLegTimelineRow(
 }
 
 @Composable
-internal fun TemporaryAvoidanceNotice(count: Int, onClear: () -> Unit) {
+internal fun TemporaryAvoidanceNotice(count: Int, onClear: () -> Unit) =
+    AvoidanceNotice("已临时避开 $count 个站点", "恢复", onClear)
+
+@Composable
+internal fun PermanentAvoidanceNotice(count: Int, onManage: () -> Unit) =
+    AvoidanceNotice("已长期避开 $count 个站点（疑似撤点）", "管理", onManage)
+
+@Composable
+private fun AvoidanceNotice(label: String, actionLabel: String, onAction: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Surface(
         shape = RoundedCornerShape(10.dp),
@@ -427,12 +488,12 @@ internal fun TemporaryAvoidanceNotice(count: Int, onClear: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "已临时避开 $count 个站点",
+                text = label,
                 modifier = Modifier.weight(1f),
                 style = tabularStyle(MaterialTheme.typography.labelMedium),
                 color = colors.onSecondaryContainer,
             )
-            TextButton(onClick = onClear) { Text("恢复") }
+            TextButton(onClick = onAction) { Text(actionLabel) }
         }
     }
 }

@@ -126,21 +126,27 @@ class JourneyPlanner(
         if (closest.isEmpty()) return emptyList()
         val start = walks.anchor(from)
         val search = walks.newSearch()
-        val reachable =
-            closest.mapNotNull { (station, direct) ->
-                if (Thread.currentThread().isInterrupted) throw InterruptedException()
-                val walk =
-                    walks.path(
-                        from,
-                        station.point,
-                        walkLimit(direct),
-                        start,
-                        walks.anchor(station.point),
-                        search,
-                    )
-                walk?.let { NearbyStation(station, it) }
+        val best = ArrayList<NearbyStation>(limit + 1)
+        for ((station, direct) in closest) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            val cutoff = if (best.size >= limit) best[limit - 1].walk.metres else Double.POSITIVE_INFINITY
+            if (direct >= cutoff) break
+            val walk =
+                walks.path(
+                    from,
+                    station.point,
+                    minOf(walkLimit(direct), cutoff),
+                    start,
+                    walks.anchor(station.point),
+                    search,
+                )
+            if (walk != null) {
+                best.add(NearbyStation(station, walk))
+                best.sortBy { it.walk.metres }
+                if (best.size > limit) best.removeAt(limit)
             }
-        if (reachable.isNotEmpty()) return reachable.sortedBy { it.walk.metres }.take(limit)
+        }
+        if (best.isNotEmpty()) return best
         return closest.take(limit).map { (station, _) ->
             NearbyStation(station, RidePath.unverified(from, station.point))
         }

@@ -875,4 +875,193 @@ class PlannerCoreTest {
         assertEquals(listOf(0), graph.nearest(p0, radius = 100.0, count = 5).map { it.node })
         assertEquals(listOf(0, 1), graph.nearest(p0, radius = 300.0, count = 5).map { it.node })
     }
+
+    @Test
+    fun rentalResetAdvancesRelayProgressAndProtectsDuplicateOrCompletedStops() {
+        val p = GeoPoint(120.3, 30.4)
+        fun ride(name: String) =
+            JourneyLeg(
+                Place(p, "出发"),
+                Place(p, name, "id:$name"),
+                TravelMode.Ride,
+                RidePath(listOf(p, p), 1500.0),
+                city = "杭州",
+            )
+        val rail =
+            JourneyLeg(
+                Place(p, "地铁口"),
+                Place(p, "城际站"),
+                TravelMode.Rail,
+                RidePath(listOf(p, p), 6000.0),
+                train = TrainSection("1号线", 3, 420, "海宁"),
+            )
+        val legs = listOf(ride("甲站"), rail, ride("乙站"), ride("丙站"))
+
+        // Single notification/bar reset completes the active Ride leg and stops at the Rail step.
+        val afterFirst =
+            RelayProgress().advanceAfterRentalReset(
+                legs = legs,
+                returnedTarget = "甲站",
+                prevFollowing = listOf("乙站", "丙站"),
+                nextFollowing = listOf("丙站"),
+            )
+        assertEquals(setOf(0), afterFirst.completedLegs)
+        assertEquals(1, afterFirst.activeLeg)
+
+        // Two resets performed while backgrounded advance across both consumed targets cleanly.
+        val afterTwo =
+            RelayProgress().advanceAfterRentalReset(
+                legs = legs,
+                returnedTarget = "甲站",
+                prevFollowing = listOf("乙站", "丙站"),
+                nextFollowing = emptyList(),
+            )
+        assertEquals(setOf(0, 2), afterTwo.completedLegs)
+        assertEquals(3, afterTwo.activeLeg)
+
+        // If the user already checked off Leg 0 manually before the reset arrives, do not double-advance Leg 2.
+        val manualAhead = RelayProgress(activeLeg = 2, completedLegs = setOf(0, 1))
+        val syncedAhead =
+            manualAhead.advanceAfterRentalReset(
+                legs = legs,
+                returnedTarget = "甲站",
+                prevFollowing = listOf("乙站", "丙站"),
+                nextFollowing = listOf("丙站"),
+            )
+        assertEquals(manualAhead, syncedAhead)
+
+        // Mid-leg reborrow on the last ride leg leaves relay on that leg.
+        val midLegReborrow =
+            RelayProgress(activeLeg = 3, completedLegs = setOf(0, 1, 2))
+                .advanceAfterRentalReset(
+                    legs = legs,
+                    returnedTarget = "丙站",
+                    prevFollowing = emptyList(),
+                    nextFollowing = emptyList(),
+                )
+        assertEquals(setOf(0, 1, 2), midLegReborrow.completedLegs)
+        assertEquals(3, midLegReborrow.activeLeg)
+
+        // Round-trip routes with duplicate station names advance only the active occurrence.
+        val roundTrip = listOf(ride("甲站"), ride("乙站"), ride("甲站"))
+        val roundTripAdvance =
+            RelayProgress().advanceAfterRentalReset(
+                legs = roundTrip,
+                returnedTarget = "甲站",
+                prevFollowing = listOf("乙站", "甲站"),
+                nextFollowing = listOf("甲站"),
+            )
+        assertEquals(setOf(0), roundTripAdvance.completedLegs)
+        assertEquals(1, roundTripAdvance.activeLeg)
+    }
+
+    @Test
+    fun streetTileDetailAlignsWithZoomBandBoundaries() {
+        // Widths inside band 9 (512..1023 m) must share detail=4 rather than splitting at 800 m.
+        for (width in listOf(600.0, 800.0, 950.0, 1020.0)) {
+            assertEquals(9, streetZoomBand(width))
+            assertEquals(4, streetDetailForWidth(width))
+        }
+        // Widths inside band 12 (4096..8191 m) must share detail=2 rather than splitting at 5000 m.
+        for (width in listOf(4200.0, 5000.0, 7500.0)) {
+            assertEquals(12, streetZoomBand(width))
+            assertEquals(2, streetDetailForWidth(width))
+        }
+        assertEquals(3, streetDetailForBand(10))
+        assertEquals(3, streetDetailForBand(11))
+
+        val view = GeoBounds(120.195, 30.245, 120.205, 30.265)
+        val autoKeys = visibleTileKeys(view, 900.0, dark = false)
+        assertTrue(autoKeys.isNotEmpty())
+        assertTrue(autoKeys.all { it.detail == streetDetailForBand(it.zoomBand) })
+    }
+
+    @Test
+    fun stationOverviewFindsNearestWithinBoundAndResolves2DCollisions() {
+        val anchor = GeoPoint(120.40, 30.40)
+        // Two co-located stations per city form terminal clusters (count = 2 -> radiusDp = 9),
+        // requiring (9 + 9 + 2) * scale = 20 m separation at scale = 1.0 (band 0).
+        val hzCenter =
+            listOf(
+                Station("hz:center1", "中心杭1", "杭州", anchor, null, false, "", "", false),
+                Station("hz:center2", "中心杭2", "杭州", anchor, null, false, "", "", false),
+            )
+        val hnCenter =
+            listOf(
+                Station("hn:center1", "中心海1", "海宁", anchor, null, false, "", "", false),
+                Station("hn:center2", "中心海2", "海宁", anchor, null, false, "", "", false),
+            )
+        fun clusterStations(prefix: String, centerLon: Double): List<Station> =
+            (0 until 150).map { i ->
+                Station(
+                    "$prefix:$i",
+                    "$prefix$i",
+                    "杭州",
+                    GeoPoint(centerLon + (i % 10) * 1e-6, anchor.lat + (i / 10) * 1e-6),
+                    null,
+                    false,
+                    "",
+                    "",
+                    false,
+                )
+            }
+        val eastFlank = clusterStations("hz:east", anchor.lon + 34.0 / METRES_PER_LON)
+        val westFlank = clusterStations("hz:west", anchor.lon - 34.0 / METRES_PER_LON)
+        val inactive =
+            Station(
+                "hz:off",
+                "停用",
+                "杭州",
+                GeoPoint(anchor.lon + 5.0 / METRES_PER_LON, anchor.lat),
+                null,
+                false,
+                "",
+                "",
+                true,
+            )
+        val allStations = hzCenter + hnCenter + listOf(inactive) + eastFlank + westFlank
+        val overview = StationOverview(allStations)
+
+        val probes =
+            listOf(
+                anchor,
+                GeoPoint(anchor.lon + 20.0 / METRES_PER_LON, anchor.lat + 25.0 / METRES_PER_LAT),
+                GeoPoint(120.10, 30.20),
+            )
+        for (probe in probes) {
+            val expected = overview.active.minOf { it.point.distanceTo(probe) }
+            assertEquals(expected, overview.nearestDistance(probe)!!, 1e-6)
+            assertEquals(expected, overview.nearestDistance(probe, expected)!!, 1e-6)
+            if (expected > 1.0) assertNull(overview.nearestDistance(probe, expected - 0.5))
+        }
+        assertNull(StationOverview(listOf(inactive)).nearestDistance(anchor, 50_000.0))
+
+        // East/west axes at band(1.0) are blocked by the flanking clusters (radiusDp = 12 at +-34 m);
+        // 2D probing places Haining's center bubble vertically nearby instead of jumping past +-57 m.
+        val bandZero = overview.level(StationOverview.band(1.0))
+        val visible =
+            bandZero.visible(GeoBounds(anchor.lon - 0.01, anchor.lat - 0.01, anchor.lon + 0.01, anchor.lat + 0.01))
+        val displacedCenter = visible.single { it.marker.city == "海宁" }
+        assertTrue(kotlin.math.abs(displacedCenter.position.lat - anchor.lat) > 0.0)
+        assertEquals(anchor.lon, displacedCenter.position.lon, 1e-9)
+        assertEquals(overview.level(StationOverview.band(1024.0)), overview.initialLevel)
+    }
+
+    @Test
+    fun cityMapLabelsQueryPushesCityFilterBeforeLimitAndRailSelectionExpandsAwayFromStation() {
+        val unfiltered = labelsQuery(null)
+        val filtered = labelsQuery("海宁")
+        assertFalse(unfiltered.contains("p.city=?"))
+        assertTrue(filtered.contains("AND p.city=?"))
+        assertTrue(filtered.indexOf("p.city=?") < filtered.indexOf("ORDER BY priority DESC,id LIMIT ?"))
+
+        assertTrue(selectNearbyRailStations(doubleArrayOf()).isEmpty())
+        // Already at a rail station (20 m <= 150 m): stick to that single primary station.
+        assertEquals(listOf(0), selectNearbyRailStations(doubleArrayOf(20.0, 500.0, 800.0)))
+        // Mid-block between lines (> 150 m): pick up to 3 nearby rail stations sorted by distance.
+        assertEquals(
+            listOf(1, 3, 2),
+            selectNearbyRailStations(doubleArrayOf(1500.0, 400.0, 950.0, 650.0, 700.0)),
+        )
+    }
 }

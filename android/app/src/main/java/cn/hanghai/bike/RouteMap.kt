@@ -34,7 +34,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -263,20 +262,6 @@ internal fun RouteMap(
     var coincident by remember { mutableStateOf(emptyList<Station>()) }
     val dark = isSystemInDarkTheme()
     val resources = LocalContext.current.resources
-    val overviewImage by
-        produceState<ImageBitmap?>(null, resources, dark) {
-            value =
-                withContext(Dispatchers.IO) {
-                    BitmapFactory.decodeResource(
-                            resources,
-                            if (dark) R.drawable.overview_night else R.drawable.overview_day,
-                            BitmapFactory.Options().apply {
-                                inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
-                            },
-                        )
-                        .asImageBitmap()
-                }
-        }
     val density = LocalDensity.current
     // Fit the route into the area between the station legend and the right-hand controls.
     val routeCamera =
@@ -301,8 +286,7 @@ internal fun RouteMap(
         if (prev != null && prev.distanceTo(here) < 30.0) return@LaunchedEffect
         val computed =
             withContext(Dispatchers.Default) {
-                val nearest = stations.active.minOfOrNull { it.point.distanceTo(here) }
-                if (nearest != null && nearest <= 15_000) here to nearest else null
+                stations.nearestDistance(here, 15_000.0)?.let { here to it }
             }
         lastCheckedLocation = here
         nearby = computed
@@ -414,7 +398,7 @@ internal fun RouteMap(
                 else StationOverview.band(camera.widthMetres * density.density / viewSize.width)
             }
         }
-    var level by remember(stations) { mutableStateOf(stations.initialLevel) }
+    var level by remember(stations) { mutableStateOf<StationOverview.Level?>(null) }
     LaunchedEffect(stations, band) {
         val zoomBand = band ?: return@LaunchedEffect
         level =
@@ -432,15 +416,17 @@ internal fun RouteMap(
                     measureHome(HomeWork.Visible) {
                         val displaced = mutableListOf<StationOverview.Label>()
                         val all =
-                            level.visible(
-                                GeoBounds(
-                                    view.west - pad / METRES_PER_LON,
-                                    view.south - pad / METRES_PER_LAT,
-                                    view.east + pad / METRES_PER_LON,
-                                    view.north + pad / METRES_PER_LAT,
-                                ),
-                                displaced,
-                            )
+                            level
+                                ?.visible(
+                                    GeoBounds(
+                                        view.west - pad / METRES_PER_LON,
+                                        view.south - pad / METRES_PER_LAT,
+                                        view.east + pad / METRES_PER_LON,
+                                        view.north + pad / METRES_PER_LAT,
+                                    ),
+                                    displaced,
+                                )
+                                .orEmpty()
                         VisibleMarkers(all, displaced)
                     }
                 }
@@ -477,9 +463,41 @@ internal fun RouteMap(
             }
         }
     val widthPx = viewSize.width
-    val tileCache = remember(store, density, dark) { LruCache<StreetTileKey, StreetTile>(28) }
+    val tileCache = remember(store, density, dark) { LruCache<StreetTileKey, StreetTile>(64) }
     val labelCache = remember(store) { LruCache<LayerKey, List<MapPlace>>(6) }
     var scene by remember(tileCache) { mutableStateOf<StreetScene?>(null) }
+    var overviewImage by remember(resources, dark) { mutableStateOf<ImageBitmap?>(null) }
+    val needsOverview by
+        remember(viewSize) {
+            derivedStateOf {
+                if (camera.widthMetres >= 18_000 || viewSize.width <= 0 || viewSize.height <= 0) {
+                    true
+                } else {
+                    val view = camera.bounds(Size(viewSize.width.toFloat(), viewSize.height.toFloat()))
+                    scene?.covers(view) != true
+                }
+            }
+        }
+    LaunchedEffect(resources, dark, needsOverview) {
+        if (needsOverview) {
+            if (overviewImage == null) {
+                overviewImage =
+                    withContext(Dispatchers.IO) {
+                        BitmapFactory.decodeResource(
+                                resources,
+                                if (dark) R.drawable.overview_night else R.drawable.overview_day,
+                                BitmapFactory.Options().apply {
+                                    inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+                                },
+                            )
+                            .asImageBitmap()
+                    }
+            }
+        } else if (overviewImage != null) {
+            delay(2_000)
+            overviewImage = null
+        }
+    }
     LaunchedEffect(tileCache, widthPx, viewSize.height) {
         val mapStore = store ?: return@LaunchedEffect
         if (widthPx == 0 || viewSize.height == 0) return@LaunchedEffect
@@ -499,7 +517,7 @@ internal fun RouteMap(
             .collectLatest { req ->
                 if (req == null) return@collectLatest
                 val (key, viewBounds, widthMetres) = req
-                val wanted = visibleTileKeys(viewBounds, widthMetres, key.detail, dark)
+                val wanted = visibleTileKeys(viewBounds, widthMetres, dark = dark)
                 if (wanted.isEmpty()) return@collectLatest
                 val cachedLabels = labelCache.get(key)
                 val cachedTiles = wanted.mapNotNull(tileCache::get)

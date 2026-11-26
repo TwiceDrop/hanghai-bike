@@ -13,8 +13,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.io.IOException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runInterruptible
 
 internal data class ShareLookup(val share: AmapShare? = null, val message: String? = null)
 
@@ -40,7 +38,7 @@ internal fun lookupAmapShare(query: String, retry: Int = 0): ShareLookup {
             kotlinx.coroutines.delay(240)
             lookup =
                 try {
-                    val share = runInterruptible(Dispatchers.IO) { resolveAmapShare(query) }
+                    val share = resolveAmapShareAsync(query)
                     ShareLookup(
                         share,
                         if (share == null) "链接中没有可用的杭海位置。可在高德打开具体地点，点「分享 → 复制链接」再粘贴。" else null,

@@ -28,12 +28,15 @@ internal fun streetZoomBand(widthMetres: Double): Int =
 
 internal fun streetTileWorldMetres(zoomBand: Int): Double = 2.0.pow(zoomBand) * 0.5
 
-internal fun streetDetailForWidth(widthMetres: Double): Int =
+internal fun streetDetailForBand(zoomBand: Int): Int =
     when {
-        widthMetres > 5000 -> 2
-        widthMetres > 800 -> 3
+        zoomBand >= 12 -> 2
+        zoomBand >= 10 -> 3
         else -> 4
     }
+
+internal fun streetDetailForWidth(widthMetres: Double): Int =
+    streetDetailForBand(streetZoomBand(widthMetres))
 
 internal data class StreetTileKey(
     val tx: Int,
@@ -65,7 +68,7 @@ internal data class StreetTileKey(
 internal fun visibleTileKeys(
     view: GeoBounds,
     widthMetres: Double,
-    detail: Int,
+    detail: Int? = null,
     dark: Boolean,
 ): List<StreetTileKey> {
     if (widthMetres >= 18_000) return emptyList()
@@ -79,6 +82,7 @@ internal fun visibleTileKeys(
         if ((ceil(width / span) + 1) * (ceil(height / span) + 1) <= 24) break
         band++
     }
+    val resolvedDetail = detail ?: streetDetailForBand(band)
     val span = streetTileWorldMetres(band)
     val dLon = span / METRES_PER_LON
     val dLat = span / METRES_PER_LAT
@@ -90,7 +94,7 @@ internal fun visibleTileKeys(
     val rows = (maxY - minY + 1).coerceAtLeast(0)
     if (cols == 0 || rows == 0) return emptyList()
     return buildList(cols * rows) {
-        for (ty in minY..maxY) for (tx in minX..maxX) add(StreetTileKey(tx, ty, band, detail, dark))
+        for (ty in minY..maxY) for (tx in minX..maxX) add(StreetTileKey(tx, ty, band, resolvedDetail, dark))
     }
 }
 
