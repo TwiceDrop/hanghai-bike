@@ -492,31 +492,61 @@ internal fun RouteMap(
         val mapStore = store ?: return@LaunchedEffect
         if (widthPx == 0 || viewSize.height == 0) return@LaunchedEffect
         val viewportSize = Size(widthPx.toFloat(), viewSize.height.toFloat())
-        suspend fun rasterizeBatch(
-            decoded: List<Pair<StreetTileKey, Array<Path>>>,
+        suspend fun loadAndRasterizeMissing(
+            keys: List<StreetTileKey>,
             recordWork: Boolean,
-        ) {
-            val built =
-                coroutineScope {
-                    decoded.map { (tileKey, vectors) ->
-                        async(Dispatchers.Default) {
-                            try {
-                                runInterruptible {
-                                    if (recordWork) {
-                                        measureHome(HomeWork.Layer) {
-                                            MapLayer.rasterizeTile(tileKey, vectors, density)
+            loadLabels: (() -> List<MapPlace>)? = null,
+        ): List<MapPlace>? {
+            val pending = java.util.concurrent.atomic.AtomicReferenceArray<Array<Path>?>(keys.size)
+            return try {
+                val labels =
+                    runInterruptible(Dispatchers.IO) {
+                        val l = loadLabels?.invoke()
+                        for (i in keys.indices) {
+                            val tileKey = keys[i]
+                            val vectors =
+                                if (recordWork) {
+                                    measureHome(HomeWork.Layer) {
+                                        MapLayer.loadTileVectors(mapStore, tileKey)
+                                    }
+                                } else {
+                                    MapLayer.loadTileVectors(mapStore, tileKey)
+                                }
+                            pending.set(i, vectors)
+                        }
+                        l
+                    }
+                if (keys.isNotEmpty()) {
+                    val built =
+                        coroutineScope {
+                            keys.indices.map { i ->
+                                val tileKey = keys[i]
+                                async(Dispatchers.Default) {
+                                    val vectors = pending.getAndSet(i, null) ?: return@async null
+                                    try {
+                                        runInterruptible {
+                                            if (recordWork) {
+                                                measureHome(HomeWork.Layer) {
+                                                    MapLayer.rasterizeTile(tileKey, vectors, density)
+                                                }
+                                            } else {
+                                                MapLayer.rasterizeTile(tileKey, vectors, density)
+                                            }
                                         }
-                                    } else {
-                                        MapLayer.rasterizeTile(tileKey, vectors, density)
+                                    } finally {
+                                        MapLayer.recycleTileVectors(vectors)
                                     }
                                 }
-                            } finally {
-                                MapLayer.recycleTileVectors(vectors)
-                            }
+                            }.awaitAll()
                         }
-                    }.awaitAll()
+                    for (tile in built) if (tile != null) tileCache.put(tile.key, tile)
                 }
-            for (tile in built) tileCache.put(tile.key, tile)
+                labels
+            } finally {
+                for (i in 0 until keys.size) {
+                    pending.getAndSet(i, null)?.let(MapLayer::recycleTileVectors)
+                }
+            }
         }
         snapshotFlow {
                 if (touching || camera.widthMetres >= 18_000) null
@@ -546,24 +576,18 @@ internal fun RouteMap(
                     }
                     delay(80)
                     // Read SQLite sequentially over the single read-only connection, then rasterize tiles in parallel.
-                    val (labels, decoded) =
-                        runInterruptible(Dispatchers.IO) {
-                            val l =
+                    val missing = wanted.filter { tileCache.get(it) == null }
+                    val labels =
+                        loadAndRasterizeMissing(
+                            keys = missing,
+                            recordWork = true,
+                            loadLabels = {
                                 cachedLabels
                                     ?: measureHome(HomeWork.Layer) { mapStore.labels(key.bounds, 450) }
-                            val missing = wanted.filter { tileCache.get(it) == null }
-                            val vectors =
-                                missing.map { tileKey ->
-                                    tileKey to
-                                        measureHome(HomeWork.Layer) {
-                                            MapLayer.loadTileVectors(mapStore, tileKey)
-                                        }
-                                }
-                            l to vectors
-                        }
+                            },
+                        )!!
                     if (cachedLabels == null) labelCache.put(key, labels)
                     resolvedLabels = labels
-                    if (decoded.isNotEmpty()) rasterizeBatch(decoded, recordWork = true)
                     scene =
                         StreetScene(
                             checkNotNull(expandCachedTiles(wanted, tileCache::get)),
@@ -573,13 +597,7 @@ internal fun RouteMap(
                 val prefetch = ringPrefetchKeys(wanted).filter { tileCache.get(it) == null }
                 if (prefetch.isNotEmpty()) {
                     delay(120)
-                    val ringVectors =
-                        runInterruptible(Dispatchers.IO) {
-                            prefetch.map { tileKey ->
-                                tileKey to MapLayer.loadTileVectors(mapStore, tileKey)
-                            }
-                        }
-                    rasterizeBatch(ringVectors, recordWork = false)
+                    loadAndRasterizeMissing(keys = prefetch, recordWork = false)
                     expandCachedTiles(wanted, tileCache::get)?.let { expanded ->
                         scene = StreetScene(expanded, resolvedLabels ?: scene?.labels.orEmpty())
                     }
@@ -678,6 +696,8 @@ internal fun RouteMap(
                                     coincident = hit.stations()
                                 else -> {
                                     cameraAnimJob?.cancel()
+                                    userMoved = true
+                                    showingNearby = false
                                     camera =
                                         Camera(
                                             hit.centre,

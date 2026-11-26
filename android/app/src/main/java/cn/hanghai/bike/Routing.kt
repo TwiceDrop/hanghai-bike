@@ -104,6 +104,31 @@ constructor(val points: List<GeoPoint>, val metres: Double, val straightLine: Bo
     }
 }
 
+internal class FinishTargets(val nodes: IntArray, val gaps: DoubleArray)
+
+internal fun collectFinishTargets(
+    candidates: List<IndexedGraph.Candidate>,
+    extraNode: Int = -1,
+    extraGap: Double = 0.0,
+): FinishTargets {
+    val hasExtra = extraNode >= 0
+    val duplicate = hasExtra && candidates.any { it.node == extraNode }
+    val size = candidates.size + if (hasExtra && !duplicate) 1 else 0
+    if (size == 0) return FinishTargets(IntArray(0), DoubleArray(0))
+    val nodes = IntArray(size)
+    val gaps = DoubleArray(size)
+    for (i in candidates.indices) {
+        val c = candidates[i]
+        nodes[i] = c.node
+        gaps[i] = if (hasExtra && c.node == extraNode) extraGap else c.gap
+    }
+    if (hasExtra && !duplicate) {
+        nodes[candidates.size] = extraNode
+        gaps[candidates.size] = extraGap
+    }
+    return FinishTargets(nodes, gaps)
+}
+
 class RoadNetwork
 private constructor(private val graph: IndexedGraph, internal val campuses: CampusAreas) {
     private val searchPool = WorkspacePool(graph.nodeCount)
@@ -138,16 +163,22 @@ private constructor(private val graph: IndexedGraph, internal val campuses: Camp
         require(weights.size == DEFAULT_WEIGHTS.size && weights.all { it.isFinite() && it >= 1.0 })
         fun candidates(p: GeoPoint) = graph.nearest(p, 260.0, 5) { !campuses.blocks(p, it) }
         val starts = candidates(origin)
-        val finishes = candidates(destination).associate { it.node to it.gap }.toMutableMap()
-        if (arrivalRoad != null && !campuses.blocks(arrivalRoad, destination)) {
-            graph.nearest(arrivalRoad, 1.0, 1).firstOrNull()?.let {
-                finishes[it.node] = point(it.node).distanceTo(destination)
-            }
-        }
-        if (starts.isEmpty() || finishes.isEmpty()) return null
+        if (starts.isEmpty()) return null
+        val finishCandidates = candidates(destination)
+        val extraArrival =
+            if (arrivalRoad != null && !campuses.blocks(arrivalRoad, destination)) {
+                graph.nearest(arrivalRoad, 1.0, 1).firstOrNull()
+            } else null
+        val finishes =
+            collectFinishTargets(
+                finishCandidates,
+                extraArrival?.node ?: -1,
+                if (extraArrival != null) point(extraArrival.node).distanceTo(destination) else 0.0,
+            )
+        if (finishes.nodes.isEmpty()) return null
 
-        val finishNodes = finishes.keys.toIntArray()
-        val finishGaps = finishNodes.map { finishes.getValue(it) }.toDoubleArray()
+        val finishNodes = finishes.nodes
+        val finishGaps = finishes.gaps
         return withSearch(reuse) { search ->
             search.reset()
             val pages = search.pages

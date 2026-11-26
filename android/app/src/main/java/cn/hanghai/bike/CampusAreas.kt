@@ -6,6 +6,114 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+internal fun ringsContain(rings: Array<IntArray>, x: Double, y: Double): Boolean {
+    var inside = false
+    for (ring in rings) {
+        if (ring.isEmpty()) continue
+        var ax = ring[ring.size - 2].toDouble()
+        var ay = ring[ring.size - 1].toDouble()
+        var i = 0
+        while (i < ring.size) {
+            val bx = ring[i].toDouble()
+            val by = ring[i + 1].toDouble()
+            val cross = (bx - ax) * (y - ay) - (by - ay) * (x - ax)
+            if (
+                kotlin.math.abs(cross) < 0.00001 &&
+                    x >= min(ax, bx) &&
+                    x <= max(ax, bx) &&
+                    y >= min(ay, by) &&
+                    y <= max(ay, by)
+            )
+                return false
+            if ((ay > y) != (by > y) && (cross > 0) == (by > ay)) inside = !inside
+            ax = bx
+            ay = by
+            i += 2
+        }
+    }
+    return inside
+}
+
+internal fun segmentBlocksRings(rings: Array<IntArray>, ax: Int, ay: Int, bx: Int, by: Int): Boolean {
+    if (ringsContain(rings, ax.toDouble(), ay.toDouble()) || ringsContain(rings, bx.toDouble(), by.toDouble()))
+        return true
+    val dx = (bx - ax).toDouble()
+    val dy = (by - ay).toDouble()
+    if (dx == 0.0 && dy == 0.0) return false
+    var cutCount = 0
+    var t0 = 0.0
+    var t1 = 0.0
+    var extraCuts: DoubleArray? = null
+    for (ring in rings) {
+        if (ring.isEmpty()) continue
+        var pX = ring[ring.size - 2]
+        var pY = ring[ring.size - 1]
+        var i = 0
+        while (i < ring.size) {
+            val qX = ring[i]
+            val qY = ring[i + 1]
+            val ex = qX - pX
+            val ey = qY - pY
+            val den = dx * ey - dy * ex
+            val px = (pX - ax).toDouble()
+            val py = (pY - ay).toDouble()
+            if (den != 0.0) {
+                val t = (px * ey - py * ex) / den
+                val u = (px * dy - py * dx) / den
+                if (t > 0 && t < 1 && u >= 0 && u <= 1) {
+                    when (cutCount) {
+                        0 -> t0 = t
+                        1 -> t1 = t
+                        else -> {
+                            var buf = extraCuts
+                            if (buf == null) {
+                                buf = DoubleArray(8)
+                                buf[0] = 0.0
+                                buf[1] = 1.0
+                                buf[2] = t0
+                                buf[3] = t1
+                                extraCuts = buf
+                            } else if (cutCount + 2 == buf.size) {
+                                buf = buf.copyOf(buf.size * 2)
+                                extraCuts = buf
+                            }
+                            buf[cutCount + 2] = t
+                        }
+                    }
+                    cutCount++
+                }
+            }
+            pX = qX
+            pY = qY
+            i += 2
+        }
+    }
+    return when (cutCount) {
+        0 -> ringsContain(rings, ax + 0.5 * dx, ay + 0.5 * dy)
+        1 ->
+            ringsContain(rings, ax + 0.5 * t0 * dx, ay + 0.5 * t0 * dy) ||
+                ringsContain(rings, ax + 0.5 * (t0 + 1.0) * dx, ay + 0.5 * (t0 + 1.0) * dy)
+        2 -> {
+            val lo = min(t0, t1)
+            val hi = max(t0, t1)
+            (lo > 0.0 && ringsContain(rings, ax + 0.5 * lo * dx, ay + 0.5 * lo * dy)) ||
+                (hi > lo && ringsContain(rings, ax + 0.5 * (lo + hi) * dx, ay + 0.5 * (lo + hi) * dy)) ||
+                (hi < 1.0 && ringsContain(rings, ax + 0.5 * (hi + 1.0) * dx, ay + 0.5 * (hi + 1.0) * dy))
+        }
+        else -> {
+            val buf = checkNotNull(extraCuts)
+            val total = cutCount + 2
+            java.util.Arrays.sort(buf, 0, total)
+            for (i in 1 until total) {
+                if (buf[i] == buf[i - 1]) continue
+                val t = (buf[i] + buf[i - 1]) * 0.5
+                if (ringsContain(rings, ax + t * dx, ay + t * dy)) return true
+            }
+            false
+        }
+    }
+}
+
 /** The graph excludes campus interiors. Apply the same boundary to off-graph station links. */
 internal class CampusAreas(assets: AssetManager) {
     private companion object {
@@ -19,34 +127,8 @@ internal class CampusAreas(assets: AssetManager) {
         val south: Int,
         val north: Int,
     ) {
-        fun contains(x: Double, y: Double): Boolean {
-            if (x < west || x > east || y < south || y > north) return false
-            var inside = false
-            for (ring in rings) {
-                if (ring.isEmpty()) continue
-                var ax = ring[ring.size - 2].toDouble()
-                var ay = ring[ring.size - 1].toDouble()
-                var i = 0
-                while (i < ring.size) {
-                    val bx = ring[i].toDouble()
-                    val by = ring[i + 1].toDouble()
-                    val cross = (bx - ax) * (y - ay) - (by - ay) * (x - ax)
-                    if (
-                        kotlin.math.abs(cross) < 0.00001 &&
-                            x >= min(ax, bx) &&
-                            x <= max(ax, bx) &&
-                            y >= min(ay, by) &&
-                            y <= max(ay, by)
-                    )
-                        return false
-                    if ((ay > y) != (by > y) && (cross > 0) == (by > ay)) inside = !inside
-                    ax = bx
-                    ay = by
-                    i += 2
-                }
-            }
-            return inside
-        }
+        fun contains(x: Double, y: Double): Boolean =
+            x >= west && x <= east && y >= south && y <= north && ringsContain(rings, x, y)
 
         fun blocks(ax: Int, ay: Int, bx: Int, by: Int): Boolean {
             if (
@@ -56,42 +138,7 @@ internal class CampusAreas(assets: AssetManager) {
                     min(ay, by) > north
             )
                 return false
-            if (contains(ax.toDouble(), ay.toDouble()) || contains(bx.toDouble(), by.toDouble()))
-                return true
-            val dx = (bx - ax).toDouble()
-            val dy = (by - ay).toDouble()
-            if (dx == 0.0 && dy == 0.0) return false
-            val cuts = mutableListOf(0.0, 1.0)
-            for (ring in rings) {
-                if (ring.isEmpty()) continue
-                var pX = ring[ring.size - 2]
-                var pY = ring[ring.size - 1]
-                var i = 0
-                while (i < ring.size) {
-                    val qX = ring[i]
-                    val qY = ring[i + 1]
-                    val ex = qX - pX
-                    val ey = qY - pY
-                    val den = dx * ey - dy * ex
-                    val px = (pX - ax).toDouble()
-                    val py = (pY - ay).toDouble()
-                    if (den != 0.0) {
-                        val t = (px * ey - py * ex) / den
-                        val u = (px * dy - py * dx) / den
-                        if (t > 0 && t < 1 && u >= 0 && u <= 1) cuts.add(t)
-                    }
-                    pX = qX
-                    pY = qY
-                    i += 2
-                }
-            }
-            cuts.sort()
-            for (i in 1 until cuts.size) {
-                if (cuts[i] == cuts[i - 1]) continue
-                val t = (cuts[i] + cuts[i - 1]) * 0.5
-                if (contains(ax + t * dx, ay + t * dy)) return true
-            }
-            return false
+            return segmentBlocksRings(rings, ax, ay, bx, by)
         }
     }
 

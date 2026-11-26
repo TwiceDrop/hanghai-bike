@@ -526,6 +526,13 @@ internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawCheckMark(
     )
 }
 
+internal fun rideTimerButtonLabel(timerRunning: Boolean, timerBoundToRoute: Boolean): String? =
+    when {
+        !timerRunning -> "开始免费计时"
+        !timerBoundToRoute -> "切换计时到此段"
+        else -> null
+    }
+
 @Composable
 internal fun ActiveLegHeroCard(
     plan: Journey,
@@ -533,6 +540,7 @@ internal fun ActiveLegHeroCard(
     catalogById: Map<String, Station>,
     transferIds: Set<String>,
     timerActive: Boolean,
+    timerBoundToRoute: Boolean = timerActive,
     dark: Boolean,
     openNavigation: (JourneyLeg) -> Unit,
     onSelectLeg: (Int?) -> Unit,
@@ -688,7 +696,11 @@ internal fun ActiveLegHeroCard(
                                 Text("高德导航本段", fontWeight = FontWeight.SemiBold)
                             }
                         }
-                        if (leg.mode == TravelMode.Ride && !timerActive) {
+                        val timerLabel =
+                            if (leg.mode == TravelMode.Ride) {
+                                rideTimerButtonLabel(timerActive, timerBoundToRoute)
+                            } else null
+                        if (timerLabel != null) {
                             FilledTonalButton(
                                 onClick = {
                                     onSelectLeg(targetFocus)
@@ -697,7 +709,7 @@ internal fun ActiveLegHeroCard(
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             ) {
-                                Text("开始免费计时")
+                                Text(timerLabel)
                             }
                         }
                         OutlinedButton(
