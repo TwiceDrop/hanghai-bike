@@ -20,7 +20,8 @@ internal fun selectNearbyRailStations(distances: DoubleArray): List<Int> {
         if (distances[i] < distances[closest]) closest = i
     }
     val base = distances[closest]
-    if (base <= 150.0) return listOf(closest)
+    // Preserve a cycling connection to the closest station outside the extra-station radius.
+    if (base <= 150.0 || base > 2500.0) return listOf(closest)
     val limit = minOf(maxOf(base * 1.5, base + 600.0), 2500.0)
     return distances.indices
         .filter { distances[it] <= limit }

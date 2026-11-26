@@ -52,14 +52,9 @@ internal data class RelayProgress(
     val activeLeg: Int? = null,
     val completedLegs: Set<Int> = emptySet(),
 ) {
-    fun followingRentalTargets(legs: List<JourneyLeg>, oldTarget: String?): List<String> {
-        val focus = relayFocus(legs.size, activeLeg, completedLegs) ?: return emptyList()
-        val targets =
-            (focus until legs.size)
-                .filter { it !in completedLegs && legs[it].mode == TravelMode.Ride }
-                .map { legs[it].to.name }
-        return targets.drop(targets.indexOf(oldTarget) + 1)
-    }
+    fun followingRentalLegs(legs: List<JourneyLeg>, currentLeg: Int): List<Int> =
+        (currentLeg + 1 until legs.size)
+            .filter { it !in completedLegs && legs[it].mode == TravelMode.Ride }
 
     fun complete(index: Int, count: Int): RelayProgress {
         if (index !in 0 until count) return this
@@ -69,57 +64,36 @@ internal data class RelayProgress(
         return RelayProgress(next, done)
     }
 
-    fun advanceAfterRentalReset(
-        legs: List<JourneyLeg>,
-        returnedTarget: String?,
-        prevFollowing: List<String>,
-        nextFollowing: List<String>,
-    ): RelayProgress {
-        val consumed = prevFollowing.size - nextFollowing.size
-        if (consumed <= 0 || legs.isEmpty()) return this
-        val returnedTargets =
-            buildList(consumed) {
-                add(returnedTarget)
-                for (i in 0 until consumed - 1) add(prevFollowing.getOrNull(i))
-            }
-        var state = this
-        var cursor = 0
-        for (target in returnedTargets) {
-            val focus = relayFocus(legs.size, state.activeLeg, state.completedLegs) ?: break
-            val searchStart = maxOf(cursor, focus)
-            val fromFocus =
-                (searchStart until legs.size).firstOrNull { index ->
-                    legs[index].mode == TravelMode.Ride &&
-                        (target == null || legs[index].to.name == target)
-                }
-            if (fromFocus != null) {
-                if (fromFocus !in state.completedLegs) state = state.complete(fromFocus, legs.size)
-                cursor = fromFocus + 1
-                continue
-            }
-            val beforeFocus =
-                if (target != null && cursor < focus) {
-                    (cursor until focus).firstOrNull { index ->
-                        legs[index].mode == TravelMode.Ride && legs[index].to.name == target
-                    }
-                } else null
-            if (beforeFocus != null) {
-                if (beforeFocus !in state.completedLegs) {
-                    state = state.complete(beforeFocus, legs.size)
-                }
-                cursor = beforeFocus + 1
-            } else {
-                val fallback =
-                    (searchStart until legs.size).firstOrNull { index ->
-                        legs[index].mode == TravelMode.Ride && index !in state.completedLegs
-                    }
-                if (fallback != null) {
-                    state = state.complete(fallback, legs.size)
-                    cursor = fallback + 1
-                }
-            }
+    fun completeReturned(indices: List<Int>, count: Int): RelayProgress =
+        indices.fold(this) { progress, i ->
+            if (i in progress.completedLegs) progress else progress.complete(i, count)
         }
-        return state
+}
+
+// Indices belong to the itinerary on which the timer was started. Labels can repeat.
+internal data class RentalRelay(
+    val startedElapsedMs: Long,
+    val currentLeg: Int,
+    val followingLegs: List<Int>,
+) {
+    fun followingTargets(legs: List<JourneyLeg>) = followingLegs.map { legs[it].to.name }
+
+    fun afterReset(legs: List<JourneyLeg>, timer: RideTimerSnapshot): RentalRelay? {
+        if (timer.startedElapsedMs == startedElapsedMs) return this
+        val consumed = followingLegs.size - timer.followingTargets.size
+        if (consumed < 0) return null
+        val current = if (consumed == 0) currentLeg else followingLegs[consumed - 1]
+        val updated = RentalRelay(timer.startedElapsedMs, current, followingLegs.drop(consumed))
+        return updated.takeIf {
+            legs[current].to.name == timer.targetStation &&
+                it.followingTargets(legs) == timer.followingTargets
+        }
+    }
+
+    fun returnedBefore(updated: RentalRelay): List<Int> {
+        val consumed = followingLegs.size - updated.followingLegs.size
+        return if (consumed > 0) listOf(currentLeg) + followingLegs.take(consumed - 1)
+        else emptyList()
     }
 }
 
@@ -183,6 +157,7 @@ internal fun RouteCard(
     onStartTimer: (String?) -> Unit = {},
     onRestartRelay: () -> Unit = {},
     catalogById: Map<String, Station>,
+    onStartTimerLeg: ((Int) -> Unit)? = null,
 ) {
     val dark = isSystemInDarkTheme()
     val colors = MaterialTheme.colorScheme
@@ -309,7 +284,7 @@ internal fun RouteCard(
                         openNavigation = openNavigation,
                         onSelectLeg = onSelectLeg,
                         onCompleteLeg = onCompleteLeg,
-                        onStartTimer = onStartTimer,
+                        onStartTimer = onStartTimerLeg ?: { onStartTimer(plan.legs[it].to.name) },
                         onRestartRelay = onRestartRelay,
                         onAvoidStation = onAvoidStation,
                     )

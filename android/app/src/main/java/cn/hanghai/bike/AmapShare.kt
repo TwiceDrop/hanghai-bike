@@ -185,8 +185,8 @@ internal data class SharePage(val redirect: String? = null, val body: String = "
 
 private fun readPage(uri: Uri, onOpen: ((HttpURLConnection) -> Unit)? = null): SharePage {
     val connection = URL(uri.toString()).openConnection() as HttpURLConnection
-    onOpen?.invoke(connection)
     try {
+        onOpen?.invoke(connection)
         connection.connectTimeout = 4500
         connection.readTimeout = 5000
         connection.instanceFollowRedirects = false
@@ -248,7 +248,7 @@ internal suspend fun resolveAmapShareAsync(text: String): AmapShare? =
                         if (!isActive) throw InterruptedIOException("Cancelled")
                         readPage(uri) { connection ->
                             active.set(connection)
-                            if (!isActive) connection.disconnect()
+                            if (!isActive) throw InterruptedIOException("Cancelled")
                         }
                     }
                 }

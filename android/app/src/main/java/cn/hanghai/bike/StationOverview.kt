@@ -27,7 +27,7 @@ private val DISPLACEMENT_DIRECTIONS =
 @Stable
 internal class StationOverview(stations: List<Station>) {
     val active = stations.filterNot(Station::inactive)
-    val bounds = GeoBounds.enclosing(active.map(Station::point))
+    val bounds = if (active.isEmpty()) regionalBounds else GeoBounds.enclosing(active.map(Station::point))
     val hangzhou = active.count { it.city == "杭州" }
     private val roots =
         active.groupBy(Station::city).map { (_, group) ->

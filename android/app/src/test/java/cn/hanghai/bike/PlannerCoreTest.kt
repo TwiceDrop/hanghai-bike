@@ -105,11 +105,11 @@ class PlannerCoreTest {
                 ride.copy(mode = TravelMode.Transfer),
                 ride.copy(to = station.copy(name = "乙站")),
             )
-        assertEquals(listOf("乙站"), RelayProgress(0).followingRentalTargets(legs, "甲站"))
-        assertEquals(listOf("乙站"), RelayProgress(2).followingRentalTargets(legs, "甲站"))
-        assertTrue(RelayProgress().followingRentalTargets(emptyList(), "甲站").isEmpty())
-        assertEquals(listOf("乙站", "甲站"), RelayProgress().followingRentalTargets(legs + ride, "甲站"))
-        assertTrue(RelayProgress(completedLegs = setOf(2)).followingRentalTargets(legs, "甲站").isEmpty())
+        assertEquals(listOf(2), RelayProgress(0).followingRentalLegs(legs, currentLeg = 0))
+        assertEquals(listOf(2), RelayProgress(2).followingRentalLegs(legs, currentLeg = 0))
+        assertTrue(RelayProgress().followingRentalLegs(emptyList(), currentLeg = 0).isEmpty())
+        assertEquals(listOf(2, 3), RelayProgress().followingRentalLegs(legs + ride, currentLeg = 0))
+        assertTrue(RelayProgress(completedLegs = setOf(2)).followingRentalLegs(legs, currentLeg = 0).isEmpty())
     }
 
     @Test
@@ -877,82 +877,45 @@ class PlannerCoreTest {
     }
 
     @Test
-    fun rentalResetAdvancesRelayProgressAndProtectsDuplicateOrCompletedStops() {
+    fun rentalResetAdvancesOnlyTheRideLegsThatWereReturned() {
         val p = GeoPoint(120.3, 30.4)
         fun ride(name: String) =
-            JourneyLeg(
-                Place(p, "出发"),
-                Place(p, name, "id:$name"),
-                TravelMode.Ride,
-                RidePath(listOf(p, p), 1500.0),
-                city = "杭州",
-            )
-        val rail =
-            JourneyLeg(
-                Place(p, "地铁口"),
-                Place(p, "城际站"),
-                TravelMode.Rail,
-                RidePath(listOf(p, p), 6000.0),
-                train = TrainSection("1号线", 3, 420, "海宁"),
-            )
-        val legs = listOf(ride("甲站"), rail, ride("乙站"), ride("丙站"))
+            JourneyLeg(Place(p, "出发"), Place(p, name), TravelMode.Ride, RidePath(listOf(p), 0.0))
+        val legs = listOf(ride("甲站"), ride("城际站").copy(mode = TravelMode.Rail), ride("乙站"), ride("丙站"))
+        val rental = RentalRelay(100L, 0, listOf(2, 3))
+        fun resetAt(name: String, following: List<String>) =
+            RideTimerSnapshot(200L, 1200L, 55, targetStation = name, followingTargets = following)
 
-        // Single notification/bar reset completes the active Ride leg and stops at the Rail step.
-        val afterFirst =
-            RelayProgress().advanceAfterRentalReset(
-                legs = legs,
-                returnedTarget = "甲站",
-                prevFollowing = listOf("乙站", "丙站"),
-                nextFollowing = listOf("丙站"),
-            )
-        assertEquals(setOf(0), afterFirst.completedLegs)
-        assertEquals(1, afterFirst.activeLeg)
+        val afterFirst = checkNotNull(rental.afterReset(legs, resetAt("乙站", listOf("丙站"))))
+        assertEquals(2, afterFirst.currentLeg)
+        assertEquals(listOf(0), rental.returnedBefore(afterFirst))
+        assertEquals(RelayProgress(1, setOf(0)), RelayProgress().completeReturned(listOf(0), legs.size))
 
-        // Two resets performed while backgrounded advance across both consumed targets cleanly.
-        val afterTwo =
-            RelayProgress().advanceAfterRentalReset(
-                legs = legs,
-                returnedTarget = "甲站",
-                prevFollowing = listOf("乙站", "丙站"),
-                nextFollowing = emptyList(),
-            )
-        assertEquals(setOf(0, 2), afterTwo.completedLegs)
-        assertEquals(3, afterTwo.activeLeg)
+        val afterTwo = checkNotNull(rental.afterReset(legs, resetAt("丙站", emptyList())))
+        assertEquals(3, afterTwo.currentLeg)
+        assertEquals(listOf(0, 2), rental.returnedBefore(afterTwo))
 
-        // If the user already checked off Leg 0 manually before the reset arrives, do not double-advance Leg 2.
-        val manualAhead = RelayProgress(activeLeg = 2, completedLegs = setOf(0, 1))
-        val syncedAhead =
-            manualAhead.advanceAfterRentalReset(
-                legs = legs,
-                returnedTarget = "甲站",
-                prevFollowing = listOf("乙站", "丙站"),
-                nextFollowing = listOf("丙站"),
-            )
-        assertEquals(manualAhead, syncedAhead)
+        val midRide = checkNotNull(afterTwo.afterReset(legs, resetAt("丙站", emptyList()).copy(startedElapsedMs = 300L)))
+        assertTrue(afterTwo.returnedBefore(midRide).isEmpty())
+        assertNull(rental.afterReset(legs, resetAt("乙站", listOf("另一路线站点"))))
+    }
 
-        // Mid-leg reborrow on the last ride leg leaves relay on that leg.
-        val midLegReborrow =
-            RelayProgress(activeLeg = 3, completedLegs = setOf(0, 1, 2))
-                .advanceAfterRentalReset(
-                    legs = legs,
-                    returnedTarget = "丙站",
-                    prevFollowing = emptyList(),
-                    nextFollowing = emptyList(),
-                )
-        assertEquals(setOf(0, 1, 2), midLegReborrow.completedLegs)
-        assertEquals(3, midLegReborrow.activeLeg)
-
-        // Round-trip routes with duplicate station names advance only the active occurrence.
-        val roundTrip = listOf(ride("甲站"), ride("乙站"), ride("甲站"))
-        val roundTripAdvance =
-            RelayProgress().advanceAfterRentalReset(
-                legs = roundTrip,
-                returnedTarget = "甲站",
-                prevFollowing = listOf("乙站", "甲站"),
-                nextFollowing = listOf("甲站"),
-            )
-        assertEquals(setOf(0), roundTripAdvance.completedLegs)
-        assertEquals(1, roundTripAdvance.activeLeg)
+    @Test
+    fun rentalResetKeepsSameNameOccurrencesSeparateAfterManualCompletion() {
+        val p = GeoPoint(120.3, 30.4)
+        fun ride(name: String) =
+            JourneyLeg(Place(p, "出发"), Place(p, name), TravelMode.Ride, RidePath(listOf(p), 0.0))
+        val first = ride("甲站")
+        val legs = listOf(first, ride("乙站"), first)
+        val manual = RelayProgress(1, setOf(0))
+        val following = manual.followingRentalLegs(legs, currentLeg = 0)
+        assertEquals(listOf(1, 2), following)
+        val rental = RentalRelay(100L, 0, following)
+        val timer = RideTimerSnapshot(200L, 1200L, 55, targetStation = "乙站", followingTargets = listOf("甲站"))
+        val updated = checkNotNull(rental.afterReset(legs, timer))
+        assertEquals(listOf(0), rental.returnedBefore(updated))
+        assertEquals(manual, manual.completeReturned(rental.returnedBefore(updated), legs.size))
+        assertEquals(listOf(2), updated.followingLegs)
     }
 
     @Test
@@ -992,12 +955,12 @@ class PlannerCoreTest {
                 Station("hn:center2", "中心海2", "海宁", anchor, null, false, "", "", false),
             )
         fun clusterStations(prefix: String, centerLon: Double): List<Station> =
-            (0 until 150).map { i ->
+            List(150) { i ->
                 Station(
                     "$prefix:$i",
                     "$prefix$i",
                     "杭州",
-                    GeoPoint(centerLon + (i % 10) * 1e-6, anchor.lat + (i / 10) * 1e-6),
+                    GeoPoint(centerLon, anchor.lat),
                     null,
                     false,
                     "",
@@ -1005,8 +968,9 @@ class PlannerCoreTest {
                     false,
                 )
             }
-        val eastFlank = clusterStations("hz:east", anchor.lon + 34.0 / METRES_PER_LON)
-        val westFlank = clusterStations("hz:west", anchor.lon - 34.0 / METRES_PER_LON)
+        // Keep each flank wider apart than the 36 m tile grouping span.
+        val eastFlank = clusterStations("hz:east", anchor.lon + 40.0 / METRES_PER_LON)
+        val westFlank = clusterStations("hz:west", anchor.lon - 40.0 / METRES_PER_LON)
         val inactive =
             Station(
                 "hz:off",
@@ -1036,8 +1000,8 @@ class PlannerCoreTest {
         }
         assertNull(StationOverview(listOf(inactive)).nearestDistance(anchor, 50_000.0))
 
-        // East/west axes at band(1.0) are blocked by the flanking clusters (radiusDp = 12 at +-34 m);
-        // 2D probing places Haining's center bubble vertically nearby instead of jumping past +-57 m.
+        // The flanks block the east/west axes when the center bubble first clears the overlap.
+        // The nearest available spot lies on the north/south axis.
         val bandZero = overview.level(StationOverview.band(1.0))
         val visible =
             bandZero.visible(GeoBounds(anchor.lon - 0.01, anchor.lat - 0.01, anchor.lon + 0.01, anchor.lat + 0.01))
@@ -1058,9 +1022,11 @@ class PlannerCoreTest {
         assertTrue(selectNearbyRailStations(doubleArrayOf()).isEmpty())
         // Already at a rail station (20 m <= 150 m): stick to that single primary station.
         assertEquals(listOf(0), selectNearbyRailStations(doubleArrayOf(20.0, 500.0, 800.0)))
+        // A longer cycling connection still contributes fares for its closest rail station.
+        assertEquals(listOf(1), selectNearbyRailStations(doubleArrayOf(4500.0, 2642.8, 3300.0)))
         // Mid-block between lines (> 150 m): pick up to 3 nearby rail stations sorted by distance.
         assertEquals(
-            listOf(1, 3, 2),
+            listOf(1, 3, 4),
             selectNearbyRailStations(doubleArrayOf(1500.0, 400.0, 950.0, 650.0, 700.0)),
         )
     }

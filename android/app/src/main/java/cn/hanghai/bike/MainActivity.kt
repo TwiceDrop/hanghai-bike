@@ -300,7 +300,7 @@ internal enum class Endpoint(val label: String, val mark: String, val tint: Colo
     Destination("终点", "终", Color(0xFFC12D41)),
 }
 
-private data class PendingMapTap(val point: GeoPoint, val endpoint: Endpoint?)
+private class PendingMapTap(val point: GeoPoint, val endpoint: Endpoint?)
 
 private val StationIdsSaver =
     listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() })
@@ -391,6 +391,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     var autoCollapseSingleFare by remember { mutableStateOf(false) }
     val plan = if (requested) plans[selectedFare] else null
     var relay by remember(plan, selectedFare) { mutableStateOf(RelayProgress()) }
+    var rentalRelay by remember(plan) { mutableStateOf<RentalRelay?>(null) }
     val timerStore = remember(appContext) { RideTimerStore(appContext) }
     var timer by remember(timerStore) { mutableStateOf<RideTimerSnapshot?>(null) }
     var islandMode by remember { mutableStateOf(IslandCountdownMode.Disabled) }
@@ -424,9 +425,17 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
             refreshTimer()
         }
-    fun startTimer(target: String?) {
-        val following = relay.followingRentalTargets(plan?.legs.orEmpty(), target)
-        timer = timerStore.start(rentalTiming.rideLimitMinutes, target, following)
+    fun startTimer(legIndex: Int) {
+        val legs = plan?.legs ?: return
+        val leg = legs.getOrNull(legIndex)?.takeIf { it.mode == TravelMode.Ride } ?: return
+        val following = relay.followingRentalLegs(legs, legIndex)
+        val started = timerStore.start(
+            rentalTiming.rideLimitMinutes,
+            leg.to.name,
+            following.map { legs[it].to.name },
+        )
+        rentalRelay = RentalRelay(started.startedElapsedMs, legIndex, following)
+        timer = started
         refreshChannels()
         if (
             Build.VERSION.SDK_INT >= 33 &&
@@ -434,30 +443,19 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         )
             notificationPermission.launch(POST_NOTIFICATIONS)
     }
-    LaunchedEffect(plan, relay) {
+    LaunchedEffect(plan, relay, timer) {
+        val tracked = rentalRelay ?: return@LaunchedEffect
         val running = timer
-        if (plan != null && running != null) {
-            timerStore.updateFollowingTargets(
-                relay.followingRentalTargets(plan.legs, running.targetStation)
-            )
+        val legs = plan?.legs ?: return@LaunchedEffect
+        val current = running?.let { tracked.afterReset(legs, it) }
+        if (running == null || current == null) {
+            rentalRelay = null
+            return@LaunchedEffect
         }
-    }
-    var syncedTimer by remember { mutableStateOf<RideTimerSnapshot?>(null) }
-    LaunchedEffect(timer, plan) {
-        val prev = syncedTimer
-        val next = timer
-        syncedTimer = next
-        val activePlan = plan ?: return@LaunchedEffect
-        if (prev != null && next != null && next.startedElapsedMs != prev.startedElapsedMs) {
-            val updated =
-                relay.advanceAfterRentalReset(
-                    activePlan.legs,
-                    prev.targetStation,
-                    prev.followingTargets,
-                    next.followingTargets,
-                )
-            if (updated != relay) relay = updated
-        }
+        relay = relay.completeReturned(tracked.returnedBefore(current), legs.size)
+        val updated = current.copy(followingLegs = relay.followingRentalLegs(legs, current.currentLeg))
+        rentalRelay = updated
+        timerStore.updateFollowingTargets(running, updated.followingTargets(legs))
     }
     var retry by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     val failedFares =
@@ -549,15 +547,16 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 null
             }
+        if (tapped !== tap) return@LaunchedEffect
+        if (tap.endpoint != picking) {
+            tapped = null
+            return@LaunchedEffect
+        }
         val place =
             Place(
                 tap.point,
                 name ?: String.format(Locale.ROOT, "地图选点 %.5f, %.5f", tap.point.lat, tap.point.lon),
             )
-        if (tap.endpoint != picking) {
-            tapped = null
-            return@LaunchedEffect
-        }
         val endpoint = tap.endpoint
         if (endpoint == null) peek = place else update(endpoint, place)
         tapped = null
@@ -848,7 +847,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                             timerActive = timer != null,
                             onSelectLeg = { relay = relay.copy(activeLeg = it) },
                             onCompleteLeg = { relay = relay.complete(it, activePlan.legs.size) },
-                            onStartTimer = ::startTimer,
+                            onStartTimerLeg = ::startTimer,
                             onRestartRelay = { relay = RelayProgress() },
                             catalogById = data.catalog.byId,
                         )

@@ -153,8 +153,8 @@ internal class RideTimerStore(private val context: Context) {
         return timer
     }
 
-    fun updateFollowingTargets(following: List<String>) {
-        if (!prefs.contains(START)) return
+    fun updateFollowingTargets(timer: RideTimerSnapshot, following: List<String>) {
+        if (prefs.getLong(START, -1) != timer.startedElapsedMs) return
         val encoded = JSONArray(following).toString()
         if (prefs.getString(FOLLOWING, null) != encoded) {
             prefs.edit().putString(FOLLOWING, encoded).apply()
@@ -164,7 +164,7 @@ internal class RideTimerStore(private val context: Context) {
     fun reset(timer: RideTimerSnapshot, limitMinutes: Int = timer.limitMinutes): RideTimerSnapshot? {
         val current = readValid() ?: return null
         if (current.startedElapsedMs != timer.startedElapsedMs) return current
-        val following = readFollowing()
+        val following = current.followingTargets
         return start(limitMinutes, following.firstOrNull() ?: current.targetStation, following.drop(1))
     }
 
