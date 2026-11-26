@@ -184,24 +184,36 @@ internal class ImportedShops(context: Context) {
                 val name = (row.opt(0) as? String)?.takeIf { it.isNotBlank() } ?: continue
                 val lon = row.optDouble(1)
                 val lat = row.optDouble(2)
-                if (lon in -180.0..180.0 && lat in -90.0..90.0) add(Place(GeoPoint(lon, lat), name))
+                val stationId =
+                    if (row.length() > 3 && !row.isNull(3))
+                        row.optString(3).takeIf { it.isNotBlank() }
+                    else null
+                if (lon in -180.0..180.0 && lat in -90.0..90.0)
+                    add(Place(GeoPoint(lon, lat), name, stationId))
             }
         }
     }
 
     fun remember(place: Place) {
-        write((listOf(place) + all()).distinctBy { it.name to it.point }.take(60))
+        write((listOf(place) + all()).distinctBy { Triple(it.name, it.point, it.stationId) }.take(60))
     }
 
     fun remove(place: Place): List<Place> {
-        val remaining = all().filterNot { it.name == place.name && it.point == place.point }
+        val remaining =
+            all().filterNot {
+                it.name == place.name && it.point == place.point && it.stationId == place.stationId
+            }
         write(remaining)
         return remaining
     }
 
     private fun write(entries: List<Place>) {
         val rows = org.json.JSONArray()
-        for (p in entries) rows.put(org.json.JSONArray(listOf(p.name, p.point.lon, p.point.lat)))
+        for (p in entries) {
+            val row = org.json.JSONArray(listOf(p.name, p.point.lon, p.point.lat))
+            if (p.stationId != null) row.put(p.stationId)
+            rows.put(row)
+        }
         prefs.edit().putString("places", rows.toString()).apply()
     }
 }

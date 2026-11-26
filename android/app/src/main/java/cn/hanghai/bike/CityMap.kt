@@ -46,20 +46,28 @@ internal fun isStationNumberQuery(query: String): Boolean =
     query.length >= 3 && query.all(Char::isDigit)
 
 /** One insertion, deletion, substitution or adjacent transposition in a name fragment. */
-internal fun nearName(query: String, value: String): Boolean {
+internal fun nearName(
+    query: String,
+    value: String,
+    start: Int = 0,
+    end: Int = value.length,
+): Boolean {
+    val length = end - start
     val minLength = query.length - 1
-    if (query.length < 2 || value.length < minLength) return false
-    for (offset in value.indices) {
-        if (value.length - offset < minLength) break
+    if (query.length < 2 || length < minLength) return false
+    for (offset in start..end - minLength) {
         var i = 0
-        while (i < query.length && offset + i < value.length && query[i] == value[offset + i]) i++
+        while (i < query.length && offset + i < end && query[i] == value[offset + i]) i++
         if (i == query.length) return true
-        fun tail(skipQ: Int, skipV: Int) =
-            value.regionMatches(offset + i + skipV, query, i + skipQ, query.length - i - skipQ)
+        fun tail(skipQ: Int, skipV: Int): Boolean {
+            val tailLen = query.length - i - skipQ
+            return offset + i + skipV + tailLen <= end &&
+                value.regionMatches(offset + i + skipV, query, i + skipQ, tailLen)
+        }
         if (tail(1, 1) || (query.length > 2 && tail(1, 0)) || tail(0, 1)) return true
         if (
             i + 1 < query.length &&
-                offset + i + 1 < value.length &&
+                offset + i + 1 < end &&
                 query[i] == value[offset + i + 1] &&
                 query[i + 1] == value[offset + i] &&
                 tail(2, 2)
@@ -68,6 +76,33 @@ internal fun nearName(query: String, value: String): Boolean {
     }
     return false
 }
+
+private inline fun anyDelimitedToken(
+    delimited: String,
+    predicate: (start: Int, end: Int) -> Boolean,
+): Boolean {
+    var start = 0
+    while (true) {
+        val sep = delimited.indexOf('|', start)
+        val end = if (sep < 0) delimited.length else sep
+        if (predicate(start, end)) return true
+        if (sep < 0) return false
+        start = sep + 1
+    }
+}
+
+internal fun hasExactToken(delimited: String, token: String): Boolean =
+    anyDelimitedToken(delimited) { s, e ->
+        e - s == token.length && delimited.regionMatches(s, token, 0, token.length)
+    }
+
+internal fun hasPrefixToken(delimited: String, prefix: String): Boolean =
+    anyDelimitedToken(delimited) { s, e ->
+        e - s >= prefix.length && delimited.regionMatches(s, prefix, 0, prefix.length)
+    }
+
+internal fun hasNearToken(delimited: String, query: String): Boolean =
+    anyDelimitedToken(delimited) { s, e -> nearName(query, delimited, s, e) }
 
 private fun oneEdit(a: String, b: String): Boolean {
     if (abs(a.length - b.length) > 1) return false
@@ -117,6 +152,9 @@ internal fun labelsQuery(city: String?): String {
     val cityCondition = if (city == null) "" else " AND p.city=?"
     return "SELECT $PLACE_COLUMNS FROM places p WHERE lon BETWEEN ? AND ? AND lat BETWEEN ? AND ?$cityCondition ORDER BY priority DESC,id LIMIT ?"
 }
+
+internal fun nearestPlaceQuery(): String =
+    "SELECT $PLACE_COLUMNS FROM places p WHERE lon BETWEEN ? AND ? AND lat BETWEEN ? AND ?"
 
 internal fun tileRange(low: Double, high: Double): IntRange =
     floor(low * 40).toInt()..floor(high * 40).toInt()
@@ -253,25 +291,25 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
                 db.rawQuery(sql, args).use { c ->
                     while (c.moveToNext()) {
                         val id = c.getInt(0)
-                        val aliases = c.getString(9).split('|')
-                        val latin = c.getString(10).split('|')
+                        val aliases = c.getString(9)
+                        val latin = c.getString(10)
                         val name = searchKey(c.getString(2))
                         val score =
                             penalty +
                                 when {
                                     q == name -> 0
-                                    q in aliases -> 1
-                                    latinQuery in latin -> 2
+                                    hasExactToken(aliases, q) -> 1
+                                    hasExactToken(latin, latinQuery) -> 2
                                     name.startsWith(q) -> 3
-                                    aliases.any { it.startsWith(q) } -> 4
-                                    latin.any { it.startsWith(latinQuery) } -> 5
-                                    aliases.any { q in it } -> 6
-                                    latin.any { latinQuery in it } -> 7
+                                    hasPrefixToken(aliases, q) -> 4
+                                    hasPrefixToken(latin, latinQuery) -> 5
+                                    q.isNotEmpty() && q in aliases -> 6
+                                    latinQuery.isNotEmpty() && latinQuery in latin -> 7
                                     fuzzy && q.length == name.length && oneEdit(q, name) -> 8
                                     fuzzy && oneEdit(q, name) -> 9
                                     fuzzy &&
-                                        (aliases.any { nearName(q, it) } ||
-                                            latin.any { nearName(latinQuery, it) }) -> 10
+                                        (hasNearToken(aliases, q) ||
+                                            hasNearToken(latin, latinQuery)) -> 10
                                     else -> continue
                                 }
                         if (score < (hits[id]?.score ?: Int.MAX_VALUE)) {
@@ -334,11 +372,27 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
 
     fun nameAt(p: GeoPoint): String? {
         val b = GeoBounds(p.lon - .0004, p.lat - .0004, p.lon + .0004, p.lat + .0004)
-        return labels(b, 100)
-            .minByOrNull { it.place.point.distanceTo(p) }
-            ?.takeIf { it.place.point.distanceTo(p) < 30 }
-            ?.place
-            ?.name
+        var bestName: String? = null
+        var bestDistance = 30.0
+        db.rawQuery(
+                nearestPlaceQuery(),
+                arrayOf(
+                    b.west.toString(),
+                    b.east.toString(),
+                    b.south.toString(),
+                    b.north.toString(),
+                ),
+            )
+            .use { c ->
+                while (c.moveToNext()) {
+                    val distance = GeoPoint(c.getDouble(6), c.getDouble(7)).distanceTo(p)
+                    if (distance < bestDistance) {
+                        bestDistance = distance
+                        bestName = c.getString(2)
+                    }
+                }
+            }
+        return bestName
     }
 
     fun geometry(b: GeoBounds, detail: Int, draw: (Int, ByteArray) -> Unit) {

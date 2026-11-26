@@ -12,89 +12,117 @@ internal class CampusAreas(assets: AssetManager) {
         const val CELL = 20_000
     }
 
-    private class Area(val rings: List<List<Point>>) {
-        val west = rings.first().minOf { it.x }
-        val east = rings.first().maxOf { it.x }
-        val south = rings.first().minOf { it.y }
-        val north = rings.first().maxOf { it.y }
-
+    private class Area(
+        val rings: Array<IntArray>,
+        val west: Int,
+        val east: Int,
+        val south: Int,
+        val north: Int,
+    ) {
         fun contains(x: Double, y: Double): Boolean {
             if (x < west || x > east || y < south || y > north) return false
             var inside = false
             for (ring in rings) {
-                var a = ring.last()
-                for (b in ring) {
-                    val cross = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)
+                if (ring.isEmpty()) continue
+                var ax = ring[ring.size - 2].toDouble()
+                var ay = ring[ring.size - 1].toDouble()
+                var i = 0
+                while (i < ring.size) {
+                    val bx = ring[i].toDouble()
+                    val by = ring[i + 1].toDouble()
+                    val cross = (bx - ax) * (y - ay) - (by - ay) * (x - ax)
                     if (
                         kotlin.math.abs(cross) < 0.00001 &&
-                            x >= min(a.x, b.x) &&
-                            x <= max(a.x, b.x) &&
-                            y >= min(a.y, b.y) &&
-                            y <= max(a.y, b.y)
+                            x >= min(ax, bx) &&
+                            x <= max(ax, bx) &&
+                            y >= min(ay, by) &&
+                            y <= max(ay, by)
                     )
                         return false
-                    if ((a.y > y) != (b.y > y) && (cross > 0) == (b.y > a.y)) inside = !inside
-                    a = b
+                    if ((ay > y) != (by > y) && (cross > 0) == (by > ay)) inside = !inside
+                    ax = bx
+                    ay = by
+                    i += 2
                 }
             }
             return inside
         }
 
-        fun blocks(a: Point, b: Point): Boolean {
+        fun blocks(ax: Int, ay: Int, bx: Int, by: Int): Boolean {
             if (
-                max(a.x, b.x) < west ||
-                    min(a.x, b.x) > east ||
-                    max(a.y, b.y) < south ||
-                    min(a.y, b.y) > north
+                max(ax, bx) < west ||
+                    min(ax, bx) > east ||
+                    max(ay, by) < south ||
+                    min(ay, by) > north
             )
                 return false
-            if (
-                contains(a.x.toDouble(), a.y.toDouble()) || contains(b.x.toDouble(), b.y.toDouble())
-            )
+            if (contains(ax.toDouble(), ay.toDouble()) || contains(bx.toDouble(), by.toDouble()))
                 return true
-            val dx = (b.x - a.x).toDouble()
-            val dy = (b.y - a.y).toDouble()
+            val dx = (bx - ax).toDouble()
+            val dy = (by - ay).toDouble()
             if (dx == 0.0 && dy == 0.0) return false
             val cuts = mutableListOf(0.0, 1.0)
             for (ring in rings) {
-                var p = ring.last()
-                for (q in ring) {
-                    val ex = q.x - p.x
-                    val ey = q.y - p.y
+                if (ring.isEmpty()) continue
+                var pX = ring[ring.size - 2]
+                var pY = ring[ring.size - 1]
+                var i = 0
+                while (i < ring.size) {
+                    val qX = ring[i]
+                    val qY = ring[i + 1]
+                    val ex = qX - pX
+                    val ey = qY - pY
                     val den = dx * ey - dy * ex
-                    val px = (p.x - a.x).toDouble()
-                    val py = (p.y - a.y).toDouble()
+                    val px = (pX - ax).toDouble()
+                    val py = (pY - ay).toDouble()
                     if (den != 0.0) {
                         val t = (px * ey - py * ex) / den
                         val u = (px * dy - py * dx) / den
                         if (t > 0 && t < 1 && u >= 0 && u <= 1) cuts.add(t)
                     }
-                    p = q
+                    pX = qX
+                    pY = qY
+                    i += 2
                 }
             }
             cuts.sort()
             for (i in 1 until cuts.size) {
                 if (cuts[i] == cuts[i - 1]) continue
                 val t = (cuts[i] + cuts[i - 1]) * 0.5
-                if (contains(a.x + t * dx, a.y + t * dy)) return true
+                if (contains(ax + t * dx, ay + t * dy)) return true
             }
             return false
         }
-    }
-
-    private data class Point(val x: Int, val y: Int) {
-        constructor(p: GeoPoint) : this((p.lon * 1e6).roundToInt(), (p.lat * 1e6).roundToInt())
     }
 
     private val areas =
         DataInputStream(assets.open("campuses.bin").buffered()).use { input ->
             require(input.readInt() == 0x48434131)
             List(input.readInt()) {
-                Area(
-                    List(input.readInt()) {
-                        List(input.readInt()) { Point(input.readInt(), input.readInt()) }
+                val ringCount = input.readInt()
+                var west = Int.MAX_VALUE
+                var east = Int.MIN_VALUE
+                var south = Int.MAX_VALUE
+                var north = Int.MIN_VALUE
+                val rings =
+                    Array(ringCount) { ringIdx ->
+                        val count = input.readInt()
+                        IntArray(count * 2).also { coords ->
+                            for (i in 0 until count) {
+                                val x = input.readInt()
+                                val y = input.readInt()
+                                coords[i * 2] = x
+                                coords[i * 2 + 1] = y
+                                if (ringIdx == 0) {
+                                    if (x < west) west = x
+                                    if (x > east) east = x
+                                    if (y < south) south = y
+                                    if (y > north) north = y
+                                }
+                            }
+                        }
                     }
-                )
+                Area(rings, west, east, south, north)
             }
         }
     private val cells = mutableMapOf<Long, MutableList<Area>>()
@@ -112,24 +140,29 @@ internal class CampusAreas(assets: AssetManager) {
     }
 
     fun contains(point: GeoPoint): Boolean {
-        val p = Point(point)
-        return cells[key(p.x / CELL, p.y / CELL)].orEmpty().any {
-            it.contains(p.x.toDouble(), p.y.toDouble())
-        }
+        val px = (point.lon * 1e6).roundToInt()
+        val py = (point.lat * 1e6).roundToInt()
+        val bucket = cells[key(px / CELL, py / CELL)] ?: return false
+        val dx = px.toDouble()
+        val dy = py.toDouble()
+        return bucket.any { it.contains(dx, dy) }
     }
 
     fun blocks(from: GeoPoint, to: GeoPoint): Boolean {
-        val a = Point(from)
-        val b = Point(to)
-        val west = min(a.x, b.x) / CELL
-        val east = max(a.x, b.x) / CELL
-        val south = min(a.y, b.y) / CELL
-        val north = max(a.y, b.y) / CELL
+        val ax = (from.lon * 1e6).roundToInt()
+        val ay = (from.lat * 1e6).roundToInt()
+        val bx = (to.lon * 1e6).roundToInt()
+        val by = (to.lat * 1e6).roundToInt()
+        val west = min(ax, bx) / CELL
+        val east = max(ax, bx) / CELL
+        val south = min(ay, by) / CELL
+        val north = max(ay, by) / CELL
         // A long estimated ride can cover more grid cells than there are polygons.
         if ((east - west + 1).toLong() * (north - south + 1) > areas.size)
-            return areas.any { it.blocks(a, b) }
+            return areas.any { it.blocks(ax, ay, bx, by) }
         for (x in west..east) for (y in south..north) {
-            if (cells[key(x, y)].orEmpty().any { it.blocks(a, b) }) return true
+            val bucket = cells[key(x, y)] ?: continue
+            if (bucket.any { it.blocks(ax, ay, bx, by) }) return true
         }
         return false
     }

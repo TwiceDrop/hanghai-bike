@@ -52,7 +52,7 @@ internal class RentalStops(catalog: Catalog, private val bikes: Planner) {
     private fun cell(x: Int, y: Int) = (x.toLong() shl 32) or (y.toLong() and 0xffffffffL)
 
     private val byCity =
-        catalog.stations.filter(bikes::outdoor).groupBy(Station::city).mapValues { (_, stations) ->
+        bikes.outdoorStations.groupBy(Station::city).mapValues { (_, stations) ->
             stations.groupBy { cell(cellX(it.point), cellY(it.point)) }
         }
 
@@ -68,30 +68,31 @@ internal class RentalStops(catalog: Catalog, private val bikes: Planner) {
         val used = avoided.toMutableSet()
         leg.from.stationId?.let(used::add)
         leg.to.stationId?.let(used::add)
-        val search = bikes.newSearch()
-        var current = leg
-        while (current.path.needsRenewal(timing)) {
-            if (Thread.currentThread().isInterrupted) throw InterruptedException()
-            val parts =
-                cut(current, timing, timing.limitMetres, search, used)
-                    // A sparse first stretch can exceed a short preference. Keep finding later
-                    // stops.
-                    ?: if (timing.rideLimitMinutes < RentalTiming.limits.last) {
-                        val fallback =
-                            minOf(
-                                RentalTiming.limits.last * timing.pace.metresPerMinute,
-                                current.path.planningMetres() - 1000,
-                            )
-                        if (fallback > timing.limitMetres)
-                            cut(current, timing, fallback, search, used)
-                        else null
-                    } else null
-            if (parts == null) break
-            result.add(parts.first)
-            parts.first.to.stationId?.let(used::add)
-            current = parts.second
+        bikes.withSearch { search ->
+            var current = leg
+            while (current.path.needsRenewal(timing)) {
+                if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                val parts =
+                    cut(current, timing, timing.limitMetres, search, used)
+                        // A sparse first stretch can exceed a short preference. Keep finding later
+                        // stops.
+                        ?: if (timing.rideLimitMinutes < RentalTiming.limits.last) {
+                            val fallback =
+                                minOf(
+                                    RentalTiming.limits.last * timing.pace.metresPerMinute,
+                                    current.path.planningMetres() - 1000,
+                                )
+                            if (fallback > timing.limitMetres)
+                                cut(current, timing, fallback, search, used)
+                            else null
+                        } else null
+                if (parts == null) break
+                result.add(parts.first)
+                parts.first.to.stationId?.let(used::add)
+                current = parts.second
+            }
+            result.add(current)
         }
-        result.add(current)
         return result
     }
 

@@ -327,4 +327,26 @@ class MultimodalTest {
         assertEquals("起点", redirectedRoute.start!!.name)
         assertEquals("甜品店", redirectedRoute.end!!.name)
     }
+
+    @Test
+    fun importedShopsPreserveOptionalStationIds() {
+        val isolated =
+            object : android.content.ContextWrapper(context) {
+                override fun getSharedPreferences(name: String, mode: Int) =
+                    baseContext.getSharedPreferences("test_shops_$name", mode)
+            }
+        val prefs = isolated.getSharedPreferences("imported_places", android.content.Context.MODE_PRIVATE)
+        prefs.edit().clear().apply()
+        try {
+            val shops = ImportedShops(isolated)
+            val dock = Place(GeoPoint(120.30, 30.42), "站点A", "hz:100")
+            val pin = Place(GeoPoint(120.31, 30.43), "门店B")
+            shops.remember(pin)
+            shops.remember(dock)
+            assertEquals(listOf(dock, pin), shops.all())
+            assertEquals(listOf(pin), shops.remove(dock))
+        } finally {
+            prefs.edit().clear().apply()
+        }
+    }
 }

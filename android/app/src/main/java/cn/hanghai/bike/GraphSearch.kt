@@ -116,3 +116,27 @@ internal class SearchWorkspace(nodeCount: Int) {
         queue.clear()
     }
 }
+
+/** Retains a small pool of search page tables across concurrent route searches. */
+internal class WorkspacePool(private val nodeCount: Int, private val maxRetained: Int = 6) {
+    private val idle = ArrayDeque<SearchWorkspace>(maxRetained)
+
+    inline fun <T> withWorkspace(reuse: SearchWorkspace? = null, block: (SearchWorkspace) -> T): T {
+        val search = reuse ?: acquire()
+        try {
+            return block(search)
+        } finally {
+            if (reuse == null) release(search)
+        }
+    }
+
+    fun acquire(): SearchWorkspace =
+        synchronized(idle) { idle.removeLastOrNull() } ?: SearchWorkspace(nodeCount)
+
+    fun release(workspace: SearchWorkspace) {
+        workspace.queue.clear()
+        synchronized(idle) {
+            if (idle.size < maxRetained) idle.addLast(workspace)
+        }
+    }
+}

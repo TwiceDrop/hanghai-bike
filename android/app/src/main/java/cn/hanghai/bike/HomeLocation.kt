@@ -30,8 +30,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 private fun Context.permitted(permission: String) =
     checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
-private fun Location.recent() =
-    (SystemClock.elapsedRealtimeNanos() - elapsedRealtimeNanos) in 0L..120_000_000_000L
+private fun Location.ageNs(nowNs: Long = SystemClock.elapsedRealtimeNanos()): Long =
+    (nowNs - elapsedRealtimeNanos).let { if (it < 0L) Long.MAX_VALUE else it }
+
+private fun Location.recent() = ageNs() in 0L..120_000_000_000L
+
+private fun Location.usableForDisplay() = ageNs() in 0L..300_000_000_000L
 
 private val Location.errorMetres: Float
     get() =
@@ -43,6 +47,25 @@ internal fun preciseLocation(errorMetres: Float) = errorMetres in 0f..80f
 internal fun improvesLocation(previous: Float?, candidate: Float) =
     previous == null ||
         (candidate < previous && (preciseLocation(candidate) || candidate <= previous * 0.8f))
+
+internal fun shouldPollLocation(
+    lastPollElapsedNs: Long?,
+    nowElapsedNs: Long,
+    fixAgeNs: Long?,
+    errorMetres: Float?,
+    cooldownNs: Long = 45_000_000_000L,
+): Boolean {
+    if (fixAgeNs == null || errorMetres == null || fixAgeNs !in 0L..120_000_000_000L) return true
+    if (preciseLocation(errorMetres)) return false
+    if (
+        lastPollElapsedNs != null &&
+            (nowElapsedNs - lastPollElapsedNs) in 0L until cooldownNs &&
+            errorMetres <= 150f
+    ) {
+        return false
+    }
+    return true
+}
 
 @SuppressLint("MissingPermission")
 @Composable
@@ -59,15 +82,18 @@ internal fun rememberHomeLocation(): GeoPoint? {
     }
     var fineAllowed by remember { mutableStateOf(ctx.permitted(ACCESS_FINE_LOCATION)) }
     var fix by remember { mutableStateOf<Location?>(null) }
+    var lastPollElapsedNs by remember { mutableStateOf<Long?>(null) }
     fun locationEnabled() = manager != null && LocationManagerCompat.isLocationEnabled(manager)
     var enabled by remember { mutableStateOf(locationEnabled()) }
     fun refresh() {
+        val wasEnabled = enabled
         enabled = locationEnabled()
         val fine = ctx.permitted(ACCESS_FINE_LOCATION)
-        if (fineAllowed && !fine) fix = null
+        if ((fineAllowed && !fine) || !enabled) fix = null
+        if ((!fineAllowed && fine) || (!wasEnabled && enabled)) lastPollElapsedNs = null
         fineAllowed = fine
         allowed = fine || ctx.permitted(ACCESS_COARSE_LOCATION)
-        if (!allowed || !enabled || fix?.recent() != true) fix = null
+        if (!allowed || !enabled || fix?.usableForDisplay() != true) fix = null
     }
     val launcher =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -115,7 +141,16 @@ internal fun rememberHomeLocation(): GeoPoint? {
                 fix = loc
         }
         fun preciseFix() = fix?.let { it.recent() && preciseLocation(it.errorMetres) } == true
-        if (preciseFix()) return@LaunchedEffect
+        val nowNs = SystemClock.elapsedRealtimeNanos()
+        if (
+            !shouldPollLocation(
+                lastPollElapsedNs = lastPollElapsedNs,
+                nowElapsedNs = nowNs,
+                fixAgeNs = fix?.ageNs(nowNs),
+                errorMetres = fix?.errorMetres,
+            )
+        )
+            return@LaunchedEffect
         var listening = false
         val listener =
             object : LocationListener {
@@ -144,6 +179,7 @@ internal fun rememberHomeLocation(): GeoPoint? {
                 )
                 ?.let(::accept)
             if (preciseFix() || providers.isEmpty()) return@LaunchedEffect
+            lastPollElapsedNs = SystemClock.elapsedRealtimeNanos()
             listening = true
             for (provider in providers) manager.requestLocationUpdates(
                 provider,
