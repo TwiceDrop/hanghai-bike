@@ -1080,16 +1080,25 @@ class PlannerCoreTest {
         val c = pool.acquire()
         assertNotSame(a, b)
         assertNotSame(b, c)
-        assertThrows(IllegalStateException::class.java) {
+        lateinit var interrupted: SearchWorkspace
+        assertThrows(InterruptedException::class.java) {
             pool.withWorkspace(reuse = null) { ws ->
+                interrupted = ws
                 ws.queue.add(7, 1.0, 1.0)
-                throw IllegalStateException("cancelled")
+                throw InterruptedException("cancelled")
             }
         }
         pool.release(a)
         pool.release(b)
         pool.release(c)
-        assertSame(b, pool.acquire())
+        // The interrupted search had already returned one workspace to the two-slot pool.
+        assertSame(a, pool.acquire())
+        val recycled = pool.acquire()
+        assertSame(interrupted, recycled)
+        assertEquals(0, recycled.queue.size)
+        val overflow = pool.acquire()
+        assertNotSame(b, overflow)
+        assertNotSame(c, overflow)
     }
 
     @Test

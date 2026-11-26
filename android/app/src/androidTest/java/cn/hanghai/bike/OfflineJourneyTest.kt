@@ -39,6 +39,12 @@ class OfflineJourneyTest {
     }
 
     @Test
+    fun mapTapPrefersTheStationNameOverABusRouteAtTheSamePoint() {
+        val map = CityMap.open(context)
+        assertEquals("地铁蒋村站", map.nameAt(GeoPoint(120.0614213, 30.2977937)))
+    }
+
+    @Test
     fun crossCityHandoffUsesEachRidesOwnStations() {
         val catalog = Catalog.load(context.assets)
         val planner =

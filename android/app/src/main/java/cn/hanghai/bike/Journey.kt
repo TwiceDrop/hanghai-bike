@@ -233,7 +233,9 @@ class JourneyPlanner(
                         (distance - dFrom - dTo).coerceAtLeast(0.0) / timing.pace.metresPerMinute
                 val fastWalkLimit = minOf(5000.0, lowerMinutes * WALK_METRES_PER_MINUTE)
                 if (distance <= fastWalkLimit) {
-                    walks.path(from.point, to.point, fastWalkLimit)?.let { walk ->
+                    val walk = walks.path(from.point, to.point, fastWalkLimit)
+                    // The search bound excludes the distances between the pins and the graph.
+                    if (walk != null && walk.metres <= fastWalkLimit) {
                         return listOf(JourneyLeg(from, to, TravelMode.Walk, walk))
                     }
                 }

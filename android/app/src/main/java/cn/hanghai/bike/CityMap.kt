@@ -374,6 +374,8 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
         val b = GeoBounds(p.lon - .0004, p.lat - .0004, p.lon + .0004, p.lat + .0004)
         var bestName: String? = null
         var bestDistance = 30.0
+        var bestPriority = Int.MIN_VALUE
+        var bestId = Int.MAX_VALUE
         db.rawQuery(
                 nearestPlaceQuery(),
                 arrayOf(
@@ -386,8 +388,16 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
             .use { c ->
                 while (c.moveToNext()) {
                     val distance = GeoPoint(c.getDouble(6), c.getDouble(7)).distanceTo(p)
-                    if (distance < bestDistance) {
+                    val priority = c.getInt(8)
+                    val id = c.getInt(0)
+                    // Preserve the previous priority and ID order for points at the same distance.
+                    if (distance < bestDistance ||
+                        (distance == bestDistance && bestName != null &&
+                            (priority > bestPriority || (priority == bestPriority && id < bestId)))
+                    ) {
                         bestDistance = distance
+                        bestPriority = priority
+                        bestId = id
                         bestName = c.getString(2)
                     }
                 }
