@@ -1129,7 +1129,11 @@ class PlannerCoreTest {
                 listOf(ride("甲站"), ride("城际").copy(mode = TravelMode.Rail), ride("乙站")),
                 fare = 0,
             )
-        val tracked = BoundRentalRelay(fare = 0, relay = RentalRelay(100L, 0, listOf(2)))
+        val tracked = BoundRentalRelay(
+            fare = 0,
+            routeKey = plan0.relayRouteKey(),
+            relay = RentalRelay(100L, 0, listOf(2)),
+        )
         val initialTimer =
             RideTimerSnapshot(100L, 1000L, 55, targetStation = "甲站", followingTargets = listOf("乙站"))
 
@@ -1162,11 +1166,44 @@ class PlannerCoreTest {
         )
 
         // Saver encoders round-trip populated and empty states cleanly.
-        val progressMap = mapOf(0 to RelayProgress(2, setOf(0, 1)), 4 to RelayProgress(null, setOf(0)))
+        val otherKey = plan0.copy(fare = 4).relayRouteKey()
+        assertNotEquals(tracked.routeKey, otherKey)
+        val progressMap = mapOf(
+            tracked.routeKey to RelayProgress(2, setOf(0, 1)),
+            otherKey to RelayProgress(null, setOf(0)),
+        )
         assertEquals(progressMap, decodeRelayMap(encodeRelayMap(progressMap)))
-        assertEquals(emptyMap<Int, RelayProgress>(), decodeRelayMap(encodeRelayMap(emptyMap())))
+        assertTrue(decodeRelayMap(encodeRelayMap(emptyMap())).isEmpty())
         assertEquals(tracked, decodeBoundRelay(encodeBoundRelay(tracked)))
         assertNull(decodeBoundRelay(emptyList()))
+    }
+
+    @Test
+    fun relayRestoreRejectsReplannedRoutesAndOutOfRangeLegs() {
+        val p = GeoPoint(120.3, 30.4)
+        val start = Place(p, "出发")
+        fun ride(name: String, id: String) =
+            JourneyLeg(start, Place(p, name, id), TravelMode.Ride, RidePath(listOf(p), 500.0))
+        val dock = Station("s2", "乙站", "杭州", p, null, false, "", "", false)
+        val first = ride("甲站", "s1")
+        val transfer = ride("步行换站", "s0").copy(mode = TravelMode.Transfer)
+        val last = ride("乙站", "s2")
+        val original = Journey(start, Place(p, "终点"), dock, listOf(first, transfer, last))
+        val tracked = BoundRentalRelay(0, original.relayRouteKey(), RentalRelay(100L, 0, listOf(2)))
+        val restored = checkNotNull(decodeBoundRelay(encodeBoundRelay(tracked)))
+        val timer = RideTimerSnapshot(100L, 1000L, 55, targetStation = "甲站", followingTargets = listOf("乙站"))
+        val resetTimer = timer.copy(startedElapsedMs = 200L, targetStation = "乙站", followingTargets = emptyList())
+
+        val sameRoute = original.copy(legs = original.legs.toList())
+        assertTrue(syncRentalRelay(restored, timer, true, sameRoute, RelayProgress()) is RentalSyncResult.Active)
+        val shorter = original.copy(legs = listOf(first, ride("丙站", "s3")))
+        val sameNames = original.copy(legs = listOf(first, transfer, ride("乙站", "s4")))
+        for (newPlan in listOf(shorter, sameNames)) {
+            assertEquals(RentalSyncResult.Cleared, syncRentalRelay(restored, timer, true, newPlan, RelayProgress()))
+            assertEquals(RentalSyncResult.Cleared, syncRentalRelay(restored, resetTimer, true, newPlan, RelayProgress()))
+        }
+        val invalidIndex = restored.copy(relay = restored.relay.copy(followingLegs = listOf(3)))
+        assertEquals(RentalSyncResult.Cleared, syncRentalRelay(invalidIndex, resetTimer, true, original, RelayProgress()))
     }
 
     @Test
@@ -1289,14 +1326,21 @@ class PlannerCoreTest {
         assertEquals(measured(first.points).metres, first.metres, 1e-8)
         assertEquals(measured(second.points).metres, second.metres, 1e-8)
         assertNull(trySplitRidePathAt(route, pivotIdx, pivotMetres, limit = first.metres - 1.0, incoming, outgoing))
+        val earlyIndex = 2
+        val earlyMetres = measured(shape.take(earlyIndex + 1)).metres
+        val earlyPivot = shape[earlyIndex]
+        val earlyVia = earlyPivot.copy(lat = earlyPivot.lat + 0.002)
+        val earlyIn = measured(listOf(earlyPivot, earlyVia))
+        val earlyOut = measured(listOf(earlyVia, earlyPivot))
+        assertTrue(earlyMetres - earlyOut.metres < 1000.0)
         assertNull(
             trySplitRidePathAt(
-                route.copy(metres = second.metres + 500.0),
-                pivotIdx,
-                pivotMetres,
+                route,
+                earlyIndex,
+                earlyMetres,
                 limit = 12_000.0,
-                incoming,
-                outgoing,
+                earlyIn,
+                earlyOut,
             )
         )
     }

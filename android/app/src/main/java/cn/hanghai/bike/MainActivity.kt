@@ -306,13 +306,13 @@ private val StationIdsSaver =
     listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() })
 
 private val RelayMapSaver =
-    listSaver<Map<Int, RelayProgress>, Int>(
+    listSaver<Map<String, RelayProgress>, Any>(
         save = { encodeRelayMap(it) },
         restore = { decodeRelayMap(it) },
     )
 
 private val BoundRelaySaver =
-    listSaver<BoundRentalRelay?, Long>(
+    listSaver<BoundRentalRelay?, Any>(
         save = { it?.let(::encodeBoundRelay).orEmpty() },
         restore = { decodeBoundRelay(it) },
     )
@@ -402,7 +402,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     var pickerExpanded by rememberSaveable { mutableStateOf(true) }
     var autoCollapseSingleFare by remember { mutableStateOf(false) }
     val plan = if (requested) plans[selectedFare] else null
-    var relaysByFare by
+    var relaysByRoute by
         rememberSaveable(origin, destination, rentalTiming, avoided, stateSaver = RelayMapSaver) {
             mutableStateOf(emptyMap())
         }
@@ -410,7 +410,8 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         rememberSaveable(origin, destination, rentalTiming, avoided, stateSaver = BoundRelaySaver) {
             mutableStateOf<BoundRentalRelay?>(null)
         }
-    val relay = plan?.let { relaysByFare[it.fare] } ?: RelayProgress()
+    val routeKey = remember(plan) { plan?.relayRouteKey() }
+    val relay = routeKey?.let { relaysByRoute[it] } ?: RelayProgress()
     val timerStore = remember(appContext) { RideTimerStore(appContext) }
     var timer by remember(timerStore) { mutableStateOf<RideTimerSnapshot?>(null) }
     var timerLoaded by remember(timerStore) { mutableStateOf(false) }
@@ -451,16 +452,19 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         }
     fun startTimer(legIndex: Int) {
         val currentPlan = plan ?: return
+        val key = routeKey ?: return
         val legs = currentPlan.legs
         val leg = legs.getOrNull(legIndex)?.takeIf { it.mode == TravelMode.Ride } ?: return
-        val following = (relaysByFare[currentPlan.fare] ?: RelayProgress()).followingRentalLegs(legs, legIndex)
+        val following = (relaysByRoute[key] ?: RelayProgress()).followingRentalLegs(legs, legIndex)
         val started = timerStore.start(
             rentalTiming.rideLimitMinutes,
             leg.to.name,
             following.map { legs[it].to.name },
         )
         timerLoaded = true
-        activeRelay = BoundRentalRelay(currentPlan.fare, RentalRelay(started.startedElapsedMs, legIndex, following))
+        activeRelay = BoundRentalRelay(
+            currentPlan.fare, key, RentalRelay(started.startedElapsedMs, legIndex, following)
+        )
         timer = started
         refreshChannels()
         if (
@@ -470,20 +474,19 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             notificationPermission.launch(POST_NOTIFICATIONS)
     }
     val rentalOwnerPlan = activeRelay?.let { plans[it.fare] }
-    LaunchedEffect(activeRelay, rentalOwnerPlan, relaysByFare, timer, timerLoaded) {
+    LaunchedEffect(activeRelay, rentalOwnerPlan, relaysByRoute, timer, timerLoaded) {
         val tracked = activeRelay ?: return@LaunchedEffect
         val running = timer
-        val ownerProgress = relaysByFare[tracked.fare] ?: RelayProgress()
+        val ownerProgress = relaysByRoute[tracked.routeKey] ?: RelayProgress()
         when (val sync = syncRentalRelay(tracked, running, timerLoaded, rentalOwnerPlan, ownerProgress)) {
             RentalSyncResult.Waiting -> Unit
             RentalSyncResult.Cleared -> activeRelay = null
             is RentalSyncResult.Active -> {
-                val fare = tracked.fare
                 val ownerLegs = rentalOwnerPlan?.legs
                 if (sync.returnedLegs.isNotEmpty() && ownerLegs != null) {
                     val updatedProgress = ownerProgress.completeReturned(sync.returnedLegs, ownerLegs.size)
                     if (updatedProgress != ownerProgress) {
-                        relaysByFare = relaysByFare + (fare to updatedProgress)
+                        relaysByRoute = relaysByRoute + (tracked.routeKey to updatedProgress)
                     }
                 }
                 if (sync.bound != tracked) activeRelay = sync.bound
@@ -870,6 +873,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                     exit = shrinkVertically(tween(180)) + fadeOut(tween(150)),
                 ) {
                     plan?.let { activePlan ->
+                        val key = checkNotNull(routeKey)
                         RouteCard(
                             plan = activePlan,
                             openNavigation = ::openNavigation,
@@ -881,21 +885,18 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                             completedLegs = relay.completedLegs,
                             timerActive = timer != null,
                             onSelectLeg = { leg ->
-                                val fare = activePlan.fare
-                                val current = relaysByFare[fare] ?: RelayProgress()
-                                relaysByFare = relaysByFare + (fare to current.copy(activeLeg = leg))
+                                val current = relaysByRoute[key] ?: RelayProgress()
+                                relaysByRoute = relaysByRoute + (key to current.copy(activeLeg = leg))
                             },
                             onCompleteLeg = { leg ->
-                                val fare = activePlan.fare
-                                val current = relaysByFare[fare] ?: RelayProgress()
-                                relaysByFare =
-                                    relaysByFare + (fare to current.complete(leg, activePlan.legs.size))
+                                val current = relaysByRoute[key] ?: RelayProgress()
+                                relaysByRoute =
+                                    relaysByRoute + (key to current.complete(leg, activePlan.legs.size))
                             },
                             onStartTimerLeg = ::startTimer,
                             onRestartRelay = {
-                                val fare = activePlan.fare
-                                relaysByFare = relaysByFare - fare
-                                if (activeRelay?.fare == fare) activeRelay = null
+                                relaysByRoute = relaysByRoute - key
+                                if (activeRelay?.routeKey == key) activeRelay = null
                             },
                             catalogById = data.catalog.byId,
                         )
