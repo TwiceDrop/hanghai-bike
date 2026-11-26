@@ -4,9 +4,16 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.json.JSONTokener
 
@@ -176,9 +183,10 @@ private fun officialUrl(base: Uri, next: String): Uri? {
 
 internal data class SharePage(val redirect: String? = null, val body: String = "")
 
-private fun readPage(uri: Uri): SharePage {
+private fun readPage(uri: Uri, onOpen: ((HttpURLConnection) -> Unit)? = null): SharePage {
     val connection = URL(uri.toString()).openConnection() as HttpURLConnection
     try {
+        onOpen?.invoke(connection)
         connection.connectTimeout = 4500
         connection.readTimeout = 5000
         connection.instanceFollowRedirects = false
@@ -215,6 +223,9 @@ private fun readPage(uri: Uri): SharePage {
                 val buffer = CharArray(4096)
                 buildString {
                     while (length < 512_000) {
+                        if (Thread.currentThread().isInterrupted) {
+                            throw InterruptedIOException("Interrupted")
+                        }
                         val n = reader.read(buffer, 0, minOf(buffer.size, 512_000 - length))
                         if (n < 0) break
                         append(buffer, 0, n)
@@ -226,6 +237,29 @@ private fun readPage(uri: Uri): SharePage {
         connection.disconnect()
     }
 }
+
+internal suspend fun resolveAmapShareAsync(text: String): AmapShare? =
+    withContext(Dispatchers.IO) {
+        val active = AtomicReference<HttpURLConnection?>()
+        val worker =
+            async {
+                runInterruptible {
+                    resolveAmapShare(text) { uri ->
+                        if (!isActive) throw InterruptedIOException("Cancelled")
+                        readPage(uri) { connection ->
+                            active.set(connection)
+                            if (!isActive) throw InterruptedIOException("Cancelled")
+                        }
+                    }
+                }
+            }
+        try {
+            worker.await()
+        } finally {
+            worker.cancel()
+            active.getAndSet(null)?.disconnect()
+        }
+    }
 
 internal fun resolveAmapShare(text: String, fetch: (Uri) -> SharePage = ::readPage): AmapShare? {
     localAmapShare(text)?.let {
@@ -264,7 +298,7 @@ internal fun resolveAmapShare(text: String, fetch: (Uri) -> SharePage = ::readPa
             for (link in found) {
                 val linkedId = if (trusted(link) || link.isAmapDeepLink()) poiId(link) else null
                 if (id != null && linkedId != null && !id.equals(linkedId, true)) continue
-                parseShareUri(link, label)?.let {
+                parseShareUri(link, label, fetch)?.let {
                     return it
                 }
                 id = id ?: linkedId
@@ -273,7 +307,7 @@ internal fun resolveAmapShare(text: String, fetch: (Uri) -> SharePage = ::readPa
         val next = page.redirect ?: pageRedirect.find(html)?.groupValues?.get(1) ?: break
         val candidate = Uri.parse(next)
         if (candidate.isAmapDeepLink()) {
-            parseShareUri(candidate, label)?.let {
+            parseShareUri(candidate, label, fetch)?.let {
                 return it
             }
             break

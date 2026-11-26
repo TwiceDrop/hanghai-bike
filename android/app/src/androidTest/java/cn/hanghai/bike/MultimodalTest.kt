@@ -299,4 +299,32 @@ class MultimodalTest {
             )
         }
     }
+
+    @Test
+    fun embeddedAndRedirectedDeepLinkRoutesForwardPoiFetcher() {
+        val short = "https://surl.amap.com/routehop"
+        val json =
+            """{"data":{"base":{"poiid":"B012345678","name":"甜品店","x":"120.16863","y":"30.24918"}}}"""
+        fun fetch(uri: android.net.Uri): SharePage =
+            when (uri.path) {
+                "/routehop" ->
+                    SharePage(
+                        body =
+                            """<a href="androidamap://route?from%5Bid%5D=B012345678&to=120.39,30.44,车站">打开高德</a>"""
+                    )
+                "/redirecthop" ->
+                    SharePage(redirect = "amapuri://route?did=B012345678&from=120.39,30.44,起点")
+                "/detail/get/detail" -> SharePage(body = json)
+                else -> SharePage()
+            }
+
+        val embeddedRoute = resolveAmapShare(short, ::fetch) as AmapShare.Route
+        assertEquals("甜品店", embeddedRoute.start!!.name)
+        assertEquals("车站", embeddedRoute.end!!.name)
+
+        val redirectedRoute =
+            resolveAmapShare("https://surl.amap.com/redirecthop", ::fetch) as AmapShare.Route
+        assertEquals("起点", redirectedRoute.start!!.name)
+        assertEquals("甜品店", redirectedRoute.end!!.name)
+    }
 }

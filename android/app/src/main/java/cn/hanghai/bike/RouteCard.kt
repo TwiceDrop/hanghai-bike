@@ -52,14 +52,9 @@ internal data class RelayProgress(
     val activeLeg: Int? = null,
     val completedLegs: Set<Int> = emptySet(),
 ) {
-    fun followingRentalTargets(legs: List<JourneyLeg>, oldTarget: String?): List<String> {
-        val focus = relayFocus(legs.size, activeLeg, completedLegs) ?: return emptyList()
-        val targets =
-            (focus until legs.size)
-                .filter { it !in completedLegs && legs[it].mode == TravelMode.Ride }
-                .map { legs[it].to.name }
-        return targets.drop(targets.indexOf(oldTarget) + 1)
-    }
+    fun followingRentalLegs(legs: List<JourneyLeg>, currentLeg: Int): List<Int> =
+        (currentLeg + 1 until legs.size)
+            .filter { it !in completedLegs && legs[it].mode == TravelMode.Ride }
 
     fun complete(index: Int, count: Int): RelayProgress {
         if (index !in 0 until count) return this
@@ -67,6 +62,38 @@ internal data class RelayProgress(
         val next =
             (index + 1 until count).firstOrNull { it !in done } ?: relayFocus(count, null, done)
         return RelayProgress(next, done)
+    }
+
+    fun completeReturned(indices: List<Int>, count: Int): RelayProgress =
+        indices.fold(this) { progress, i ->
+            if (i in progress.completedLegs) progress else progress.complete(i, count)
+        }
+}
+
+// Indices belong to the itinerary on which the timer was started. Labels can repeat.
+internal data class RentalRelay(
+    val startedElapsedMs: Long,
+    val currentLeg: Int,
+    val followingLegs: List<Int>,
+) {
+    fun followingTargets(legs: List<JourneyLeg>) = followingLegs.map { legs[it].to.name }
+
+    fun afterReset(legs: List<JourneyLeg>, timer: RideTimerSnapshot): RentalRelay? {
+        if (timer.startedElapsedMs == startedElapsedMs) return this
+        val consumed = followingLegs.size - timer.followingTargets.size
+        if (consumed < 0) return null
+        val current = if (consumed == 0) currentLeg else followingLegs[consumed - 1]
+        val updated = RentalRelay(timer.startedElapsedMs, current, followingLegs.drop(consumed))
+        return updated.takeIf {
+            legs[current].to.name == timer.targetStation &&
+                it.followingTargets(legs) == timer.followingTargets
+        }
+    }
+
+    fun returnedBefore(updated: RentalRelay): List<Int> {
+        val consumed = followingLegs.size - updated.followingLegs.size
+        return if (consumed > 0) listOf(currentLeg) + followingLegs.take(consumed - 1)
+        else emptyList()
     }
 }
 
@@ -130,6 +157,7 @@ internal fun RouteCard(
     onStartTimer: (String?) -> Unit = {},
     onRestartRelay: () -> Unit = {},
     catalogById: Map<String, Station>,
+    onStartTimerLeg: ((Int) -> Unit)? = null,
 ) {
     val dark = isSystemInDarkTheme()
     val colors = MaterialTheme.colorScheme
@@ -256,7 +284,7 @@ internal fun RouteCard(
                         openNavigation = openNavigation,
                         onSelectLeg = onSelectLeg,
                         onCompleteLeg = onCompleteLeg,
-                        onStartTimer = onStartTimer,
+                        onStartTimer = onStartTimerLeg ?: { onStartTimer(plan.legs[it].to.name) },
                         onRestartRelay = onRestartRelay,
                         onAvoidStation = onAvoidStation,
                     )
@@ -416,7 +444,15 @@ private fun RouteLegTimelineRow(
 }
 
 @Composable
-internal fun TemporaryAvoidanceNotice(count: Int, onClear: () -> Unit) {
+internal fun TemporaryAvoidanceNotice(count: Int, onClear: () -> Unit) =
+    AvoidanceNotice("已临时避开 $count 个站点", "恢复", onClear)
+
+@Composable
+internal fun PermanentAvoidanceNotice(count: Int, onManage: () -> Unit) =
+    AvoidanceNotice("已长期避开 $count 个站点（疑似撤点）", "管理", onManage)
+
+@Composable
+private fun AvoidanceNotice(label: String, actionLabel: String, onAction: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Surface(
         shape = RoundedCornerShape(10.dp),
@@ -427,12 +463,12 @@ internal fun TemporaryAvoidanceNotice(count: Int, onClear: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "已临时避开 $count 个站点",
+                text = label,
                 modifier = Modifier.weight(1f),
                 style = tabularStyle(MaterialTheme.typography.labelMedium),
                 color = colors.onSecondaryContainer,
             )
-            TextButton(onClick = onClear) { Text("恢复") }
+            TextButton(onClick = onAction) { Text(actionLabel) }
         }
     }
 }

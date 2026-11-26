@@ -33,12 +33,15 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -66,6 +69,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -296,6 +300,8 @@ internal enum class Endpoint(val label: String, val mark: String, val tint: Colo
     Destination("终点", "终", Color(0xFFC12D41)),
 }
 
+private class PendingMapTap(val point: GeoPoint, val endpoint: Endpoint?)
+
 private val StationIdsSaver =
     listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() })
 
@@ -365,6 +371,8 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         }
     val transferIds =
         remember(data) { setOf(data.catalog.transfer.first.id, data.catalog.transfer.second.id) }
+    val activePermanentAvoided =
+        remember(permanentAvoided, transferIds) { (permanentAvoided - transferIds).sorted() }
     val avoided =
         remember(permanentAvoided, sessionAvoided, transferIds) {
             effectiveAvoided(permanentAvoided, sessionAvoided, transferIds)
@@ -383,6 +391,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     var autoCollapseSingleFare by remember { mutableStateOf(false) }
     val plan = if (requested) plans[selectedFare] else null
     var relay by remember(plan, selectedFare) { mutableStateOf(RelayProgress()) }
+    var rentalRelay by remember(plan) { mutableStateOf<RentalRelay?>(null) }
     val timerStore = remember(appContext) { RideTimerStore(appContext) }
     var timer by remember(timerStore) { mutableStateOf<RideTimerSnapshot?>(null) }
     var islandMode by remember { mutableStateOf(IslandCountdownMode.Disabled) }
@@ -416,9 +425,17 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
             refreshTimer()
         }
-    fun startTimer(target: String?) {
-        val following = relay.followingRentalTargets(plan?.legs.orEmpty(), target)
-        timer = timerStore.start(rentalTiming.rideLimitMinutes, target, following)
+    fun startTimer(legIndex: Int) {
+        val legs = plan?.legs ?: return
+        val leg = legs.getOrNull(legIndex)?.takeIf { it.mode == TravelMode.Ride } ?: return
+        val following = relay.followingRentalLegs(legs, legIndex)
+        val started = timerStore.start(
+            rentalTiming.rideLimitMinutes,
+            leg.to.name,
+            following.map { legs[it].to.name },
+        )
+        rentalRelay = RentalRelay(started.startedElapsedMs, legIndex, following)
+        timer = started
         refreshChannels()
         if (
             Build.VERSION.SDK_INT >= 33 &&
@@ -426,13 +443,19 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         )
             notificationPermission.launch(POST_NOTIFICATIONS)
     }
-    LaunchedEffect(plan, relay) {
+    LaunchedEffect(plan, relay, timer) {
+        val tracked = rentalRelay ?: return@LaunchedEffect
         val running = timer
-        if (plan != null && running != null) {
-            timerStore.updateFollowingTargets(
-                relay.followingRentalTargets(plan.legs, running.targetStation)
-            )
+        val legs = plan?.legs ?: return@LaunchedEffect
+        val current = running?.let { tracked.afterReset(legs, it) }
+        if (running == null || current == null) {
+            rentalRelay = null
+            return@LaunchedEffect
         }
+        relay = relay.completeReturned(tracked.returnedBefore(current), legs.size)
+        val updated = current.copy(followingLegs = relay.followingRentalLegs(legs, current.currentLeg))
+        rentalRelay = updated
+        timerStore.updateFollowingTargets(running, updated.followingTargets(legs))
     }
     var retry by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     val failedFares =
@@ -449,6 +472,11 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     var tripText by rememberSaveable { mutableStateOf("") }
     var choosing by rememberSaveable { mutableStateOf<Endpoint?>(null) }
     var picking by rememberSaveable { mutableStateOf<Endpoint?>(null) }
+    var tapped by remember { mutableStateOf<PendingMapTap?>(null) }
+    fun cancelPicking() {
+        picking = null
+        tapped = null
+    }
     LaunchedEffect(shared) {
         if (shared != null) {
             if (choosing != null) {
@@ -458,13 +486,13 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                 importingTrip = true
                 choosing = null
             }
-            picking = null
+            cancelPicking()
             consumed()
         }
     }
     var showingSources by remember { mutableStateOf(false) }
     var showingPerformance by rememberSaveable { mutableStateOf(false) }
-    var tapped by remember { mutableStateOf<GeoPoint?>(null) }
+    var managingPermanentAvoided by rememberSaveable { mutableStateOf(false) }
     var peek by remember { mutableStateOf<Place?>(null) }
     var launchError by remember { mutableStateOf<String?>(null) }
     val scroll = rememberScrollState()
@@ -479,7 +507,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     }
 
     fun openNavigation(leg: JourneyLeg) {
-        picking = null
+        cancelPicking()
         HomePerformance.event("打开高德")
         launchError = openAmapRoute(context, leg)
     }
@@ -494,35 +522,42 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         importText = ""
         choosing = null
         picking = null
+        tapped = null
         peek = null
         launchError = null
     }
-    val onMapPick: (GeoPoint) -> Unit = remember { { point -> tapped = point } }
+    val activePicking by rememberUpdatedState(picking)
+    val onMapPick: (GeoPoint) -> Unit = remember { { point -> tapped = PendingMapTap(point, activePicking) } }
     val onMapStation: (Station) -> Unit = remember {
         { station ->
             tapped = null
             val place = station.asPlace()
-            val endpoint = picking
+            val endpoint = activePicking
             if (endpoint == null) peek = place else update(endpoint, place)
         }
     }
     LaunchedEffect(tapped, cityMap, mapFailed) {
-        val point = tapped ?: return@LaunchedEffect
+        val tap = tapped ?: return@LaunchedEffect
         val map = cityMap
         if (map == null && !mapFailed) return@LaunchedEffect
         val name =
             try {
-                withContext(Dispatchers.IO) { map?.nameAt(point) }
+                withContext(Dispatchers.IO) { map?.nameAt(tap.point) }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 null
             }
+        if (tapped !== tap) return@LaunchedEffect
+        if (tap.endpoint != picking) {
+            tapped = null
+            return@LaunchedEffect
+        }
         val place =
             Place(
-                point,
-                name ?: String.format(Locale.ROOT, "地图选点 %.5f, %.5f", point.lat, point.lon),
+                tap.point,
+                name ?: String.format(Locale.ROOT, "地图选点 %.5f, %.5f", tap.point.lat, tap.point.lon),
             )
-        val endpoint = picking
+        val endpoint = tap.endpoint
         if (endpoint == null) peek = place else update(endpoint, place)
         tapped = null
     }
@@ -660,7 +695,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                     location = location,
                     avoided = avoided,
                     highlightedLeg = relay.activeLeg,
-                    onCancelPicking = { picking = null },
+                    onCancelPicking = ::cancelPicking,
                 )
                 Spacer(Modifier.height(10.dp))
             }
@@ -682,7 +717,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                         location = location,
                         avoided = avoided,
                         highlightedLeg = relay.activeLeg,
-                        onCancelPicking = { picking = null },
+                        onCancelPicking = ::cancelPicking,
                     )
                 }
                 TripPicker(
@@ -690,12 +725,12 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                     destination,
                     working,
                     onSelect = {
-                        picking = null
+                        cancelPicking()
                         importText = ""
                         choosing = it
                     },
                     onImport = { launch ->
-                        picking = null
+                        cancelPicking()
                         if (launch) {
                             importText = ""
                             choosing = Endpoint.Destination
@@ -812,7 +847,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                             timerActive = timer != null,
                             onSelectLeg = { relay = relay.copy(activeLeg = it) },
                             onCompleteLeg = { relay = relay.complete(it, activePlan.legs.size) },
-                            onStartTimer = ::startTimer,
+                            onStartTimerLeg = ::startTimer,
                             onRestartRelay = { relay = RelayProgress() },
                             catalogById = data.catalog.byId,
                         )
@@ -820,6 +855,11 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                 }
                 if (plan == null && sessionAvoided.isNotEmpty()) {
                     TemporaryAvoidanceNotice(sessionAvoided.size) { sessionAvoided = emptySet() }
+                }
+                if (activePermanentAvoided.isNotEmpty()) {
+                    PermanentAvoidanceNotice(activePermanentAvoided.size) {
+                        managingPermanentAvoided = true
+                    }
                 }
             }
         }
@@ -887,6 +927,69 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         ) {
             showingSources = false
         }
+    if (managingPermanentAvoided) {
+        LaunchedEffect(activePermanentAvoided) {
+            if (activePermanentAvoided.isEmpty()) managingPermanentAvoided = false
+        }
+        AlertDialog(
+            onDismissRequest = { managingPermanentAvoided = false },
+            title = { Text("长期避开站点") },
+            text = {
+                LazyColumn(
+                    Modifier.fillMaxWidth().heightIn(max = 260.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(activePermanentAvoided, key = { it }) { id ->
+                        val station = data.catalog.byId[id]
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    station?.displayName ?: id,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                val subtitle =
+                                    station?.let {
+                                        listOfNotNull(
+                                                it.city.takeIf(String::isNotBlank),
+                                                it.number?.takeIf(String::isNotBlank)?.let { n -> "站号 $n" },
+                                                it.address.takeIf(String::isNotBlank),
+                                            )
+                                            .joinToString(" · ")
+                                    } ?: "站点编号 $id"
+                                Text(
+                                    subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            TextButton(
+                                onClick = { permanentAvoided = avoidedStore.set(id, false) }
+                            ) {
+                                Text("恢复")
+                            }
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        permanentAvoided = avoidedStore.clear()
+                        managingPermanentAvoided = false
+                    }
+                ) {
+                    Text("全部恢复")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { managingPermanentAvoided = false }) { Text("关闭") }
+            },
+        )
+    }
     peek?.let { place ->
         key(place) {
             StationPeekSheet(

@@ -25,6 +25,7 @@ private const val REMINDER_ID = 610
 private const val LIVE_ID = 611
 private const val START = "started_elapsed"
 private const val FOLLOWING = "following_targets"
+private const val NOTIFIED = "notified"
 private const val ACTION_EXPIRE = "cn.hanghai.bike.action.EXPIRE_TIMER"
 private const val ACTION_RESET = "cn.hanghai.bike.action.RESET_TIMER"
 private const val ACTION_STOP = "cn.hanghai.bike.action.STOP_TIMER"
@@ -36,6 +37,7 @@ internal data class RideTimerSnapshot(
     val warnBeforeMinutes: Int = 5,
     val targetStation: String? = null,
     val notified: Boolean = false,
+    val followingTargets: List<String> = emptyList(),
 ) {
     val remindAfterMs: Long
         get() = (limitMinutes - warnBeforeMinutes).coerceAtLeast(1) * MINUTE_MS
@@ -81,11 +83,19 @@ internal class RideTimerStore(private val context: Context) {
 
     fun observeRentalChanges(onChange: (RideTimerSnapshot?) -> Unit): () -> Unit {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == START || key == null) onChange(readValid())
+            if (key == START || key == NOTIFIED || key == FOLLOWING || key == null) {
+                onChange(readValid())
+            }
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         return { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
+
+    private fun readFollowing(): List<String> =
+        runCatching {
+            val saved = JSONArray(prefs.getString(FOLLOWING, "[]") ?: "[]")
+            List(saved.length()) { saved.getString(it) }
+        }.getOrDefault(emptyList())
 
     private fun bootCount() =
         Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
@@ -99,7 +109,8 @@ internal class RideTimerStore(private val context: Context) {
                 prefs.getInt("limit", 0),
                 prefs.getInt("warn", 5),
                 prefs.getString("target", null),
-                prefs.getBoolean("notified", false),
+                prefs.getBoolean(NOTIFIED, false),
+                readFollowing(),
             )
         val previousBoot = prefs.getInt("boot", -1)
         val boot = bootCount()
@@ -122,6 +133,7 @@ internal class RideTimerStore(private val context: Context) {
                 System.currentTimeMillis(),
                 limitMinutes,
                 targetStation = targetStation,
+                followingTargets = following,
             )
         prefs
             .edit()
@@ -132,7 +144,7 @@ internal class RideTimerStore(private val context: Context) {
             .putString("target", timer.targetStation)
             .putString(FOLLOWING, JSONArray(following).toString())
             .putInt("boot", bootCount())
-            .putBoolean("notified", false)
+            .putBoolean(NOTIFIED, false)
             .apply()
         notifications?.cancel(REMINDER_ID)
         ensureChannels()
@@ -141,15 +153,18 @@ internal class RideTimerStore(private val context: Context) {
         return timer
     }
 
-    fun updateFollowingTargets(following: List<String>) {
-        if (prefs.contains(START)) prefs.edit().putString(FOLLOWING, JSONArray(following).toString()).apply()
+    fun updateFollowingTargets(timer: RideTimerSnapshot, following: List<String>) {
+        if (prefs.getLong(START, -1) != timer.startedElapsedMs) return
+        val encoded = JSONArray(following).toString()
+        if (prefs.getString(FOLLOWING, null) != encoded) {
+            prefs.edit().putString(FOLLOWING, encoded).apply()
+        }
     }
 
     fun reset(timer: RideTimerSnapshot, limitMinutes: Int = timer.limitMinutes): RideTimerSnapshot? {
         val current = readValid() ?: return null
         if (current.startedElapsedMs != timer.startedElapsedMs) return current
-        val saved = JSONArray(prefs.getString(FOLLOWING, "[]"))
-        val following = List(saved.length()) { saved.getString(it) }
+        val following = current.followingTargets
         return start(limitMinutes, following.firstOrNull() ?: current.targetStation, following.drop(1))
     }
 
@@ -390,7 +405,7 @@ internal class RideTimerStore(private val context: Context) {
         } catch (_: SecurityException) {
             return timer
         }
-        prefs.edit().putBoolean("notified", true).apply()
+        prefs.edit().putBoolean(NOTIFIED, true).apply()
         return timer.copy(notified = true)
     }
 }

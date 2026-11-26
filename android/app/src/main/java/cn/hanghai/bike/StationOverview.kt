@@ -6,6 +6,19 @@ import kotlin.math.floor
 import kotlin.math.log2
 import kotlin.math.max
 import kotlin.math.pow
+import kotlin.math.sqrt
+
+private val DISPLACEMENT_DIRECTIONS =
+    arrayOf(
+        1.0 to 0.0,
+        -1.0 to 0.0,
+        0.0 to 1.0,
+        0.0 to -1.0,
+        0.70710678 to 0.70710678,
+        0.70710678 to -0.70710678,
+        -0.70710678 to 0.70710678,
+        -0.70710678 to -0.70710678,
+    )
 
 /**
  * Pure-city quadtrees. Groups and their label positions are defined for the whole map at each
@@ -14,7 +27,7 @@ import kotlin.math.pow
 @Stable
 internal class StationOverview(stations: List<Station>) {
     val active = stations.filterNot(Station::inactive)
-    val bounds = GeoBounds.enclosing(active.map(Station::point))
+    val bounds = if (active.isEmpty()) regionalBounds else GeoBounds.enclosing(active.map(Station::point))
     val hangzhou = active.count { it.city == "杭州" }
     private val roots =
         active.groupBy(Station::city).map { (_, group) ->
@@ -70,6 +83,41 @@ internal class StationOverview(stations: List<Station>) {
         fun collect(maxSpan: Double, result: MutableList<Tile>) {
             if (children.isEmpty() || span <= maxSpan) result.add(this)
             else children.forEach { it.collect(maxSpan, result) }
+        }
+
+        private fun distanceToBounds(point: GeoPoint): Double {
+            val dx =
+                when {
+                    point.lon < bounds.west -> (bounds.west - point.lon) * METRES_PER_LON
+                    point.lon > bounds.east -> (point.lon - bounds.east) * METRES_PER_LON
+                    else -> 0.0
+                }
+            val dy =
+                when {
+                    point.lat < bounds.south -> (bounds.south - point.lat) * METRES_PER_LAT
+                    point.lat > bounds.north -> (point.lat - bounds.north) * METRES_PER_LAT
+                    else -> 0.0
+                }
+            return sqrt(dx * dx + dy * dy)
+        }
+
+        fun nearestDistance(point: GeoPoint, cutoffMetres: Double): Double {
+            var best = cutoffMetres
+            if (distanceToBounds(point) >= best) return best
+            if (children.isEmpty()) {
+                for (station in members) {
+                    val d = station.point.distanceTo(point)
+                    if (d < best) best = d
+                }
+                return best
+            }
+            val ordered = if (children.size <= 1) children else children.sortedBy { it.distanceToBounds(point) }
+            for (child in ordered) {
+                if (child.distanceToBounds(point) >= best) break
+                val d = child.nearestDistance(point, best)
+                if (d < best) best = d
+            }
+            return best
         }
     }
 
@@ -162,9 +210,18 @@ internal class StationOverview(stations: List<Station>) {
         }
     }
 
+    fun nearestDistance(point: GeoPoint, maxMetres: Double = Double.POSITIVE_INFINITY): Double? {
+        val initialCutoff = if (maxMetres.isFinite()) Math.nextUp(maxMetres) else Double.POSITIVE_INFINITY
+        var best = initialCutoff
+        for (root in roots) {
+            best = root.nearestDistance(point, best)
+        }
+        return if (best <= maxMetres && best < Double.POSITIVE_INFINITY) best else null
+    }
+
     // A scale band spans half a power of two. Cache built layers, not camera positions.
     private val levels = mutableMapOf<Int, Level>()
-    val initialLevel = level(band(1024.0))
+    val initialLevel by lazy { level(band(1024.0)) }
 
     @Synchronized
     fun level(band: Int): Level =
@@ -205,18 +262,17 @@ internal class StationOverview(stations: List<Station>) {
                         if (!free(anchor)) {
                             val side = if (group.city == "杭州") -1 else 1
                             var offset = 4 * scale
-                            while (true) {
-                                val east =
-                                    anchor.copy(lon = anchor.lon + side * offset / METRES_PER_LON)
-                                val west =
-                                    anchor.copy(lon = anchor.lon - side * offset / METRES_PER_LON)
-                                if (free(east)) {
-                                    position = east
-                                    break
-                                }
-                                if (free(west)) {
-                                    position = west
-                                    break
+                            search@ while (true) {
+                                for ((dirX, dirY) in DISPLACEMENT_DIRECTIONS) {
+                                    val candidate =
+                                        GeoPoint(
+                                            anchor.lon + side * dirX * offset / METRES_PER_LON,
+                                            anchor.lat + dirY * offset / METRES_PER_LAT,
+                                        )
+                                    if (free(candidate)) {
+                                        position = candidate
+                                        break@search
+                                    }
                                 }
                                 offset += 4 * scale
                             }

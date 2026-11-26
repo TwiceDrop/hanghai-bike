@@ -537,7 +537,7 @@ internal fun ActiveLegHeroCard(
     openNavigation: (JourneyLeg) -> Unit,
     onSelectLeg: (Int?) -> Unit,
     onCompleteLeg: (Int) -> Unit,
-    onStartTimer: (String?) -> Unit,
+    onStartTimer: (Int) -> Unit,
     onRestartRelay: () -> Unit,
     onAvoidStation: (String) -> Unit,
 ) {
@@ -692,7 +692,7 @@ internal fun ActiveLegHeroCard(
                             FilledTonalButton(
                                 onClick = {
                                     onSelectLeg(targetFocus)
-                                    onStartTimer(leg.to.name)
+                                    onStartTimer(targetFocus)
                                 },
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),

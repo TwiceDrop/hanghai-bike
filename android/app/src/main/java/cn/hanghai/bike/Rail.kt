@@ -13,6 +13,22 @@ data class TrainSection(val line: String, val stops: Int, val seconds: Int, val 
 
 private const val STATION_PAIRS_PER_FARE = 3
 
+internal fun selectNearbyRailStations(distances: DoubleArray): List<Int> {
+    if (distances.isEmpty()) return emptyList()
+    var closest = 0
+    for (i in 1 until distances.size) {
+        if (distances[i] < distances[closest]) closest = i
+    }
+    val base = distances[closest]
+    // Preserve a cycling connection to the closest station outside the extra-station radius.
+    if (base <= 150.0 || base > 2500.0) return listOf(closest)
+    val limit = minOf(maxOf(base * 1.5, base + 600.0), 2500.0)
+    return distances.indices
+        .filter { distances[it] <= limit }
+        .sortedBy { distances[it] }
+        .take(3)
+}
+
 internal val railJourneyOrder =
     compareBy<Journey>({ it.hasEstimates }, { it.minutes }, { it.travelMinutes }, { it.walkMetres })
 
@@ -116,20 +132,25 @@ internal class RailNetwork(assets: AssetManager) {
 
     fun tripFares(origin: Place, destination: Place): List<Int> {
         if (origin.point.distanceTo(destination.point) < 800) return listOf(0)
-        fun nearest(place: Place) =
-            stations.indices.minBy { stations[it].point.distanceTo(place.point) }
-        val from = nearest(origin)
-        val to = nearest(destination)
-        if (from == to) return listOf(0)
-        val route = tree(from)
-        if (route.cost[route.best[to]] == Int.MAX_VALUE) return listOf(0)
-        val stops = platformPath(route, to).map { platforms[it].station }.distinct()
-        val fullFare = fare(from, to)
+        fun nearbyStations(place: Place) =
+            selectNearbyRailStations(
+                DoubleArray(stations.size) { stations[it].point.distanceTo(place.point) }
+            )
+        val fromList = nearbyStations(origin)
+        val toList = nearbyStations(destination)
         val prices = sortedSetOf(0)
-        for (i in stops.indices) {
-            for (j in i + 1 until stops.size) {
-                val price = fare(stops[i], stops[j])
-                if (price in 1..fullFare) prices.add(price)
+        for (from in fromList) {
+            val route = tree(from)
+            for (to in toList) {
+                if (from == to || route.cost[route.best[to]] == Int.MAX_VALUE) continue
+                val stops = platformPath(route, to).map { platforms[it].station }.distinct()
+                val fullFare = fare(from, to)
+                for (i in stops.indices) {
+                    for (j in i + 1 until stops.size) {
+                        val price = fare(stops[i], stops[j])
+                        if (price in 1..fullFare) prices.add(price)
+                    }
+                }
             }
         }
         return prices.toList()
