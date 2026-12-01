@@ -148,9 +148,13 @@ internal fun addFuzzyCandidates(ids: MutableSet<Int>, lists: List<IntArray>, min
 internal const val PLACE_COLUMNS =
     "p.id,p.source,p.name,p.city,p.category,p.address,p.lon,p.lat,p.priority"
 
-internal fun labelsQuery(city: String?): String {
+internal fun labelsQuery(city: String?, hidden: String = "", nearby: Boolean = false): String {
     val cityCondition = if (city == null) "" else " AND p.city=?"
-    return "SELECT $PLACE_COLUMNS FROM places p WHERE lon BETWEEN ? AND ? AND lat BETWEEN ? AND ?$cityCondition ORDER BY priority DESC,id LIMIT ?"
+    // geoPoint.distanceTo squared, with the same longitude/latitude scales.
+    val distance = if (nearby)
+        "(lon-?)*(lon-?)*$METRES_PER_LON*$METRES_PER_LON+(lat-?)*(lat-?)*$METRES_PER_LAT*$METRES_PER_LAT,"
+    else ""
+    return "${nearestPlaceQuery()}$cityCondition$hidden ORDER BY ${distance}priority DESC,id LIMIT ?"
 }
 
 internal fun nearestPlaceQuery(): String =
@@ -159,8 +163,68 @@ internal fun nearestPlaceQuery(): String =
 internal fun tileRange(low: Double, high: Double): IntRange =
     floor(low * 40).toInt()..floor(high * 40).toInt()
 
+private data class IndexedPlace(val rowId: Long, val value: MapPlace)
+
+private data class StationSearchRow(
+    val entry: IndexedPlace,
+    val name: String,
+    val aliases: String,
+    val roman: String,
+)
+
+private fun matchScore(q: String, latinQuery: String, name: String, aliases: String, latin: String, fuzzy: Boolean): Int? =
+    when {
+        q == name -> 0
+        hasExactToken(aliases, q) -> 1
+        hasExactToken(latin, latinQuery) -> 2
+        name.startsWith(q) -> 3
+        hasPrefixToken(aliases, q) -> 4
+        hasPrefixToken(latin, latinQuery) -> 5
+        q in aliases -> 6
+        latinQuery in latin -> 7
+        fuzzy && q.length == name.length && oneEdit(q, name) -> 8
+        fuzzy && oneEdit(q, name) -> 9
+        fuzzy && (hasNearToken(aliases, q) || hasNearToken(latin, latinQuery)) -> 10
+        else -> null
+    }
+
 @Stable
-class CityMap private constructor(private val db: SQLiteDatabase) {
+class CityMap private constructor(
+    private val db: SQLiteDatabase,
+    private val hiddenRows: Set<Int> = emptySet(),
+    private val stationRows: List<StationSearchRow> = emptyList(),
+) {
+    // Only local integer row IDs, resolved through the UNIQUE places.source index.
+    private val excludeHidden = if (hiddenRows.isEmpty()) "" else " AND p.id NOT IN (${hiddenRows.joinToString(",")})"
+
+    /** Bind once on I/O for this snapshot; older views keep their own search data. */
+    internal fun withStations(snapshot: StationSnapshot): CityMap {
+        if (snapshot.hiddenBaseIds.isEmpty() && snapshot.published.isEmpty()) {
+            return if (hiddenRows.isEmpty() && stationRows.isEmpty()) this else CityMap(db)
+        }
+        val baseRows = mutableMapOf<String, Int>()
+        for (batch in snapshot.hiddenBaseIds.chunked(350)) {
+            val parameters = batch.joinToString(",") { "?" }
+            db.rawQuery("SELECT source,id FROM places WHERE source IN ($parameters)", batch.toTypedArray()).use { c ->
+                while (c.moveToNext()) baseRows[c.getString(0)] = c.getInt(1)
+            }
+        }
+        val rows = snapshot.published.entries.mapIndexed { index, (id, published) ->
+            val station = snapshot.catalog.byId.getValue(id)
+            val category = "公共自行车"
+            val value = MapPlace(station.asPlace(), station.city, category, station.address, 5)
+            val names = listOfNotNull(station.displayName, station.number) + published.aliases
+            val aliases = (names + station.address + category).map(::searchKey).filter(String::isNotEmpty).distinct()
+            val roman = names.flatMap { name ->
+                val parts = searchKey(name).map { syllables[it] ?: it.toString() }
+                listOf(parts.joinToString(""), parts.joinToString("") { it.take(1) })
+            }.filter(String::isNotEmpty).distinct()
+            val rowId = baseRows[id]?.toLong() ?: (Int.MAX_VALUE.toLong() + 1 + index)
+            StationSearchRow(IndexedPlace(rowId, value), searchKey(station.displayName), aliases.joinToString("|"), roman.joinToString("|"))
+        }
+        return CityMap(db, baseRows.values.toSet(), rows)
+    }
+
     private val placeColumns = PLACE_COLUMNS
     private val searchColumns = "$placeColumns,p.aliases,p.roman"
 
@@ -199,12 +263,12 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
                 delta = delta or ((v and 127) shl shift)
                 if (v < 128) {
                     last += delta
-                    ids[i++] = last
+                    if (hiddenRows.isEmpty() || last !in hiddenRows) ids[i++] = last
                     delta = 0
                     shift = 0
                 } else shift += 7
             }
-            ids
+            if (i == ids.size) ids else ids.copyOf(i)
         }
 
     suspend fun search(input: String, around: GeoPoint?, filter: String): List<MapPlace> {
@@ -212,23 +276,20 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
         val region = filter.takeUnless { it == "全部" }
         if (original.isEmpty() && around == null) return emptyList()
         if (original.isEmpty() && around != null)
-            return labels(
-                    GeoBounds(around.lon - .12, around.lat - .1, around.lon + .12, around.lat + .1),
-                    100,
-                    region,
-                )
-                .sortedBy { it.place.point.distanceTo(around) }
-                .take(30)
+            return spatialPlaces(
+                GeoBounds(around.lon - .12, around.lat - .1, around.lon + .12, around.lat + .1),
+                30, region, around,
+            )
 
         data class Hit(val value: MapPlace, val score: Int, val distance: Double)
-        val hits = HashMap<Int, Hit>()
+        val hits = HashMap<Long, Hit>()
         val index = HashMap<String, IntArray>()
         fun lookup(key: String) = index.getOrPut(key) { postings(key) }
         val nearby by lazy {
             if (around == null) return@lazy emptyList<Int>()
             val local = mutableListOf<Int>()
             db.rawQuery(
-                    "SELECT id FROM places WHERE lon BETWEEN ? AND ? AND lat BETWEEN ? AND ? ORDER BY (lon-?)*(lon-?)+(lat-?)*(lat-?) LIMIT 600",
+                    "SELECT id FROM places p WHERE lon BETWEEN ? AND ? AND lat BETWEEN ? AND ?$excludeHidden ORDER BY (lon-?)*(lon-?)+(lat-?)*(lat-?) LIMIT 600",
                     arrayOf(
                         (around.lon - .025).toString(),
                         (around.lon + .025).toString(),
@@ -256,7 +317,10 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
                         "SELECT id FROM short_prefix WHERE gram=?" +
                             if (regionName == null) "" else " AND city=?"
                     db.rawQuery(sql, listOfNotNull(term, regionName).toTypedArray()).use { c ->
-                        while (c.moveToNext()) ids += c.getInt(0)
+                        while (c.moveToNext()) {
+                            val id = c.getInt(0)
+                            if (id !in hiddenRows) ids += id
+                        }
                     }
                     val all = lookup(term)
                     for (id in nearby) if (all.binarySearch(id) >= 0) ids += id
@@ -290,28 +354,10 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
                     "SELECT $searchColumns FROM places p WHERE p.id IN (${batch.joinToString(",")})$cityCondition"
                 db.rawQuery(sql, args).use { c ->
                     while (c.moveToNext()) {
-                        val id = c.getInt(0)
-                        val aliases = c.getString(9)
-                        val latin = c.getString(10)
-                        val name = searchKey(c.getString(2))
-                        val score =
-                            penalty +
-                                when {
-                                    q == name -> 0
-                                    hasExactToken(aliases, q) -> 1
-                                    hasExactToken(latin, latinQuery) -> 2
-                                    name.startsWith(q) -> 3
-                                    hasPrefixToken(aliases, q) -> 4
-                                    hasPrefixToken(latin, latinQuery) -> 5
-                                    q.isNotEmpty() && q in aliases -> 6
-                                    latinQuery.isNotEmpty() && latinQuery in latin -> 7
-                                    fuzzy && q.length == name.length && oneEdit(q, name) -> 8
-                                    fuzzy && oneEdit(q, name) -> 9
-                                    fuzzy &&
-                                        (hasNearToken(aliases, q) ||
-                                            hasNearToken(latin, latinQuery)) -> 10
-                                    else -> continue
-                                }
+                        val id = c.getLong(0)
+                        val rank = matchScore(q, latinQuery, searchKey(c.getString(2)), c.getString(9), c.getString(10), fuzzy)
+                            ?: continue
+                        val score = penalty + rank
                         if (score < (hits[id]?.score ?: Int.MAX_VALUE)) {
                             val value = place(c)
                             hits[id] =
@@ -319,6 +365,15 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
                         }
                     }
                 }
+            }
+            for (row in stationRows) {
+                context.ensureActive()
+                val (id, value) = row.entry
+                if (regionName != null && regionName != value.city) continue
+                val rank = matchScore(q, latinQuery, row.name, row.aliases, row.roman, fuzzy) ?: continue
+                val score = penalty + rank
+                if (score < (hits[id]?.score ?: Int.MAX_VALUE))
+                    hits[id] = Hit(value, score, around?.let(value.place.point::distanceTo) ?: 0.0)
             }
         }
         pass(original, region, 0, false)
@@ -344,7 +399,8 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
             if (exactStationNumber && (hit.value.place.stationId == null || hit.score > 1)) continue
             if (
                 result.none {
-                    it.place.name == hit.value.place.name &&
+                    it.place.stationId == hit.value.place.stationId &&
+                        it.place.name == hit.value.place.name &&
                         it.place.point.distanceTo(hit.value.place.point) < 55
                 }
             )
@@ -354,55 +410,47 @@ class CityMap private constructor(private val db: SQLiteDatabase) {
         return result
     }
 
-    fun labels(b: GeoBounds, limit: Int, city: String? = null): List<MapPlace> {
-        val result = mutableListOf<MapPlace>()
-        val args =
-            listOfNotNull(
-                b.west.toString(),
-                b.east.toString(),
-                b.south.toString(),
-                b.north.toString(),
-                city,
-                limit.toString(),
-            ).toTypedArray()
-        db.rawQuery(labelsQuery(city), args)
-            .use { c -> while (c.moveToNext()) result += place(c) }
-        return result
-    }
+    fun labels(b: GeoBounds, limit: Int, city: String? = null) = spatialPlaces(b, limit, city, null)
 
     fun nameAt(p: GeoPoint): String? {
-        val b = GeoBounds(p.lon - .0004, p.lat - .0004, p.lon + .0004, p.lat + .0004)
-        var bestName: String? = null
-        var bestDistance = 30.0
-        var bestPriority = Int.MIN_VALUE
-        var bestId = Int.MAX_VALUE
-        db.rawQuery(
-                nearestPlaceQuery(),
-                arrayOf(
-                    b.west.toString(),
-                    b.east.toString(),
-                    b.south.toString(),
-                    b.north.toString(),
-                ),
-            )
-            .use { c ->
-                while (c.moveToNext()) {
-                    val distance = GeoPoint(c.getDouble(6), c.getDouble(7)).distanceTo(p)
-                    val priority = c.getInt(8)
-                    val id = c.getInt(0)
-                    // Preserve the previous priority and ID order for points at the same distance.
-                    if (distance < bestDistance ||
-                        (distance == bestDistance && bestName != null &&
-                            (priority > bestPriority || (priority == bestPriority && id < bestId)))
-                    ) {
-                        bestDistance = distance
-                        bestPriority = priority
-                        bestId = id
-                        bestName = c.getString(2)
-                    }
+        val bounds = GeoBounds(p.lon - .0004, p.lat - .0004, p.lon + .0004, p.lat + .0004)
+        return spatialPlaces(bounds, 1, null, p).firstOrNull()?.place
+            ?.takeIf { it.point.distanceTo(p) < 30.0 }?.name
+    }
+
+    private fun spatialPlaces(b: GeoBounds, limit: Int, city: String?, around: GeoPoint?): List<MapPlace> {
+        if (limit == 0) return emptyList()
+        val args = buildList {
+            add(b.west.toString())
+            add(b.east.toString())
+            add(b.south.toString())
+            add(b.north.toString())
+            if (city != null) add(city)
+            if (around != null) {
+                add(around.lon.toString())
+                add(around.lon.toString())
+                add(around.lat.toString())
+                add(around.lat.toString())
+            }
+            add(limit.toString())
+        }
+        val sql = labelsQuery(city, excludeHidden, nearby = around != null)
+        db.rawQuery(sql, args.toTypedArray()).use { c ->
+            if (stationRows.isEmpty()) return buildList { while (c.moveToNext()) add(place(c)) }
+            // The union's top K can only contain members of each source's eligible top K.
+            val rows = buildList {
+                while (c.moveToNext()) add(IndexedPlace(c.getLong(0), place(c)))
+                for (row in stationRows) {
+                    val value = row.entry.value
+                    if ((city == null || value.city == city) && b.contains(value.place.point)) add(row.entry)
                 }
             }
-        return bestName
+            val priority = compareByDescending<IndexedPlace> { it.value.priority }.thenBy { it.rowId }
+            val order = if (around == null) priority else
+                compareBy<IndexedPlace> { it.value.place.point.distanceTo(around) }.then(priority)
+            val sorted = rows.sortedWith(order)
+            return (if (limit < 0) sorted else sorted.take(limit)).map { it.value }
+        }
     }
 
     fun geometry(b: GeoBounds, detail: Int, draw: (Int, ByteArray) -> Unit) {

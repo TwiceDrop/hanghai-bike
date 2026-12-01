@@ -42,12 +42,23 @@ data class Station(
 }
 
 class Catalog
-private constructor(
+internal constructor(
     val stations: List<Station>,
-    val transfer: Pair<Station, Station>,
-    val example: Pair<Station, Station>,
+    private val transferIds: Pair<String, String>,
+    private val exampleIds: Pair<String, String>,
 ) {
     val byId = stations.associateBy(Station::id)
+    private fun resolve(ids: Pair<String, String>) = byId.getValue(ids.first) to byId.getValue(ids.second)
+    val transfer = resolve(transferIds)
+    val example = resolve(exampleIds)
+
+    internal fun withStations(merged: List<Station>) = Catalog(merged, transferIds, exampleIds)
+
+    internal fun transferFrom(city: String): Pair<Station, Station>? {
+        val (west, east) = transfer
+        if (west.inactive || east.inactive) return null
+        return if (city == west.city) transfer else east to west
+    }
 
     companion object {
         fun load(assets: AssetManager): Catalog {
@@ -74,8 +85,7 @@ private constructor(
                         input.get().toInt() != 0,
                     )
                 }
-            val byId = stations.associateBy(Station::id)
-            fun pair() = byId.getValue(text()) to byId.getValue(text())
+            fun pair() = text() to text()
             return Catalog(stations, pair(), pair())
         }
     }
@@ -341,7 +351,9 @@ class Planner(private val catalog: Catalog, private val roads: RoadNetwork) {
         style: RideStyle = RideStyle.Standard,
     ): RoutePlan {
         check(origin.id != destination.id) { "请选择两个不同的站点" }
-        check(!origin.inactive && !destination.inactive) { "起点或终点在底表中标为停用" }
+        val start = catalog.byId[origin.id] ?: throw NoOutdoorRoute()
+        val end = catalog.byId[destination.id] ?: throw NoOutdoorRoute()
+        check(!start.inactive && !end.inactive) { "起点或终点在底表中标为停用" }
         fun bike(from: Station, to: Station, search: SearchWorkspace) =
             RouteLeg(
                 from,
@@ -360,18 +372,16 @@ class Planner(private val catalog: Catalog, private val roads: RoadNetwork) {
                     } else error("「${from.displayName}」到「${to.displayName}」暂无可连通的离线骑行道路"),
             )
         return withSearch { search ->
-            if (origin.city == destination.city)
-                return@withSearch RoutePlan(origin, destination, listOf(bike(origin, destination, search)))
+            if (start.city == end.city)
+                return@withSearch RoutePlan(start, end, listOf(bike(start, end, search)))
 
-            val (before, after) =
-                if (origin.city == catalog.transfer.first.city) catalog.transfer
-                else catalog.transfer.second to catalog.transfer.first
+            val (before, after) = catalog.transferFrom(start.city) ?: throw NoOutdoorRoute()
             val legs = buildList {
-                if (origin.id != before.id) add(bike(origin, before, search))
+                if (start.id != before.id) add(bike(start, before, search))
                 add(RouteLeg(before, after, null))
-                if (destination.id != after.id) add(bike(after, destination, search))
+                if (end.id != after.id) add(bike(after, end, search))
             }
-            RoutePlan(origin, destination, legs)
+            RoutePlan(start, end, legs)
         }
     }
 }
