@@ -1057,7 +1057,7 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
                         options = options,
                         focus = focus,
                         onSelect = ::focusOption,
-                        onPage = ::focusOption,
+                        onPage = { if (routeFocus != null) focusOption(it) },
                         onDetails = ::toggleRouteDetails,
                         onOverview = ::clearRouteFocus,
                         navigate = ::openNavigation,
