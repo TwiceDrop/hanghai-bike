@@ -2,6 +2,6 @@
 <resources>
     <!-- Ordered HTTPS roots. Mirrors serve the same base_id directory and immutable packages. -->
     <string-array name="station_update_sources" translatable="false">
-        <item>https://twicedrop.github.io/hanghai-bike-data/stations/</item>
+        <item>https://twicedrop.github.io/hanghai-bike/stations/</item>
     </string-array>
 </resources>

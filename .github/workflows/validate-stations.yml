@@ -1,0 +1,59 @@
+name: Validate stations
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'docs/.nojekyll'
+      - 'docs/stations/**'
+      - 'station-data/**'
+      - 'tools/stations/**'
+      - '.github/workflows/validate-stations.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'docs/.nojekyll'
+      - 'docs/stations/**'
+      - 'station-data/**'
+      - 'tools/stations/**'
+      - '.github/workflows/validate-stations.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate station history
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Protect previously published bytes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$BASE" || "$BASE" =~ ^0+$ ]]; then
+            # Manual run or initial push: compare to the parent if one exists.
+            BASE=$(git rev-parse --verify -q HEAD^ || true)
+          fi
+          if [[ -z "$BASE" ]]; then exit 0; fi
+          git cat-file -e "$BASE^{commit}"
+          if git cat-file -e "$BASE:tools/stations/publish_stations.py" 2>/dev/null; then
+            trusted=$(mktemp -d)
+            git archive "$BASE" tools/stations/publish_stations.py tools/stations/station_contract.py | tar -x -C "$trusted"
+            python3 -E -s "$trusted/tools/stations/publish_stations.py" --root "$GITHUB_WORKSPACE" history --against "$BASE"
+          else
+            # Bootstrapping on top of e.g. a README-only main is valid.
+            git diff --exit-code --no-renames --diff-filter=DMRTUXB "$BASE" -- station-data/baselines station-data/reviews docs/stations docs/.nojekyll
+          fi
+
+      - name: Run publisher tests
+        run: python3 -m unittest discover -s tools/stations/tests -v
+
+      - name: Replay all reviewed versions
+        run: python3 tools/stations/publish_stations.py validate
