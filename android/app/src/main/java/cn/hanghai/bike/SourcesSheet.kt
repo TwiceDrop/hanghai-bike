@@ -29,6 +29,7 @@ internal fun SourcesSheet(
     version: Long,
     checks: StateFlow<StationCheckStatus>,
     checkNow: () -> Unit,
+    openDrafts: () -> Unit,
     performance: () -> Unit,
     close: () -> Unit,
 ) {
@@ -54,6 +55,7 @@ internal fun SourcesSheet(
                 onClick = checkNow,
                 enabled = !status.checking,
             ) { Text("立即检查更新") }
+            OutlinedButton(onClick = openDrafts) { Text("站点上报草稿") }
             Text("本机缓存 ${catalog.stations.size} 个有效坐标点。杭州来自 2026 年 11 月公开底表，海宁来自 2023 年 7 月快照。")
             Text("部分站点已经叮达样本核对。站点坐标按跨城样本估算对齐，临近道路的接入段和停车区域需以现场为准。")
             Text(

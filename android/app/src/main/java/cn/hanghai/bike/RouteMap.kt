@@ -12,7 +12,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -224,6 +223,8 @@ internal fun RouteMap(
     highlightedLeg: Int? = null,
     labelStore: CityMap? = store,
     cameraRequest: Int = 0,
+    onReportMissing: (GeoPoint) -> Unit = {},
+    reportPoint: GeoPoint? = null,
 ) {
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
     val hasBothEndpoints = origin != null && destination != null
@@ -259,6 +260,7 @@ internal fun RouteMap(
         }
     // Draw the focused leg last where a route doubles back over the same road.
     val lineOrder = remember(lines, focus) { lines.indices.sortedBy { it == focus }.toIntArray() }
+    val hold by rememberUpdatedState(onReportMissing)
     val pick by rememberUpdatedState(onPick)
     val selectStation by rememberUpdatedState(onStation)
     var coincident by remember(stations) { mutableStateOf(emptyList<Station>()) }
@@ -362,7 +364,7 @@ internal fun RouteMap(
             userMoved = true
             showingNearby = false
             val target =
-                (if (picking == "起点") origin?.point else destination?.point)
+                reportPoint ?: (if (picking == "起点") origin?.point else destination?.point)
                     ?: location
                     ?: origin?.point
                     ?: destination?.point
@@ -650,12 +652,12 @@ internal fun RouteMap(
                         camera = camera.move(previousCentroid, pan, zoom, size)
                     }
                 }
-                .pointerInput(stations) {
-                    detectTapGestures(
+                .pointerInput(stations, reportPoint != null) {
+                    detectMapPresses(
                         onTap = { tapped ->
                             val viewport = Size(size.width.toFloat(), size.height.toFloat())
                             val hit =
-                                if (showStationsState)
+                                if (reportPoint == null && showStationsState)
                                     visibleMarkers.value.all
                                         .asSequence()
                                         .map { label ->
@@ -684,7 +686,10 @@ internal fun RouteMap(
                                         )
                                 }
                             }
-                        }
+                        },
+                        onHold = { pressed ->
+                            if (reportPoint == null) hold(camera.coordinate(pressed, Size(size.width.toFloat(), size.height.toFloat())))
+                        },
                     )
                 }
         ) {

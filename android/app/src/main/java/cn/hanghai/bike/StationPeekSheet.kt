@@ -51,6 +51,7 @@ internal fun StationPeekSheet(
     onTogglePermanent: (String) -> Unit,
     onAvoid: (String) -> Unit,
     onNavigate: (Place) -> Unit,
+    onReport: (Station) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -97,6 +98,9 @@ internal fun StationPeekSheet(
                     }
                     if (station.address.isNotBlank()) Text(station.address)
                     Text(station.verificationLabel())
+                    if (station.acceptsReport()) TextButton(onClick = { onReport(station) }) {
+                        Text("纠错 / 搬迁 / 撤销")
+                    }
                     if (station.id !in transferIds) {
                         TextButton(onClick = { onTogglePermanent(station.id) }) {
                             Text(if (station.id in permanentAvoided) "取消长期避开" else "长期避开此站（疑似撤点）")
