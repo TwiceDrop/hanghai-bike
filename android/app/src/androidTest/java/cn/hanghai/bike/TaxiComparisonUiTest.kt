@@ -10,6 +10,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
@@ -148,13 +149,36 @@ class TaxiComparisonUiTest {
         val page = label.substringAfter("方案 ").substringBefore("，").toInt()
         val neighbour = if (page > 1) page - 1 else page + 1
         fun dot(index: Int) = ui.onNodeWithContentDescription("方案 $index，", substring = true)
-        pager.performTouchInput { if (page > 1) swipeRight() else swipeLeft() }
-        dot(neighbour).assertIsSelected()
+        fun swipePage(right: Boolean) {
+            pager.performTouchInput {
+                // Drag just over half a card and settle slowly, so the gesture is one page
+                // even with different touch slop and fling timing on software emulators.
+                val left = Offset(width * .17f, center.y)
+                val rightEdge = Offset(width * .83f, center.y)
+                swipe(
+                    start = if (right) left else rightEdge,
+                    end = if (right) rightEdge else left,
+                    durationMillis = 580,
+                )
+            }
+        }
+        fun awaitPage(index: Int) {
+            ui.waitUntil(45_000) {
+                ui.onAllNodes(
+                        hasContentDescription("方案 $index，", substring = true) and isSelected()
+                    )
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+            dot(index).assertIsSelected()
+        }
+        swipePage(right = page > 1)
+        awaitPage(neighbour)
         routeMap.assert(!directMap)
 
         // The reciprocal swipe returns to the same candidate and its orange route preview.
-        pager.performTouchInput { if (page > 1) swipeLeft() else swipeRight() }
-        dot(page).assertIsSelected()
+        swipePage(right = page <= 1)
+        awaitPage(page)
         routeMap.assert(directMap)
         dot(neighbour).performScrollTo().performClick()
         dot(neighbour).assertIsSelected()
