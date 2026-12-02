@@ -68,6 +68,7 @@ class RentalSettingsTest {
         }
         try {
             ui.enterSampleTrip()
+            ui.onNodeWithText("票价明细").performScrollTo().performClick()
             ui.onNodeWithText("按价格排序").performScrollTo().performClick()
             val label = "轨道票价2 元，"
             ui.waitUntil(180_000) {

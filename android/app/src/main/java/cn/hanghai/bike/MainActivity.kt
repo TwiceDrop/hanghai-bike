@@ -416,6 +416,22 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
     val plansSnapshot by remember(results) { derivedStateOf { plans.toMap() } }
     var sort by rememberSaveable { mutableStateOf(RouteSort.Time) }
     var comparisonExpanded by rememberSaveable { mutableStateOf(false) }
+    var mixedExpanded by rememberSaveable(origin, destination) { mutableStateOf(true) }
+    var fareTableMode by rememberSaveable { mutableStateOf(false) }
+    var selectedTaxi by remember(results, taxiPreferences.policy, taxiPreferences.verifiedOnly) { mutableStateOf<MixedOptionKey?>(null) }
+    val taxiPreview = results.taxiOptions?.firstOrNull {
+        it.visualKey() == selectedTaxi && (!taxiPreferences.verifiedOnly || !it.estimatedAccess)
+    }
+    val previewLegs = remember(taxiPreview) { taxiPreview?.visualLegs() }
+    fun clearTaxiPreview() {
+        selectedTaxi = null
+        cameraRequest++
+    }
+    fun openFareTable() {
+        clearTaxiPreview()
+        fareTableMode = true
+    }
+
     var pickerExpanded by rememberSaveable { mutableStateOf(true) }
     var autoCollapseSingleFare by remember { mutableStateOf(false) }
     val plan = if (requested) plans[selectedFare] else null
@@ -637,6 +653,7 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
     LaunchedEffect(picking, reports.pickingPoint) { if (picking != null || reports.pickingPoint) scroll.animateScrollTo(0) }
     fun selectFare(amount: Int) {
         if (!ready) return
+        selectedTaxi = null
         if (pinned == null) selectedOrigin = liveOrigin
         cameraRequest++
         HomePerformance.event("选择方案")
@@ -649,6 +666,8 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
     fun requestPlan() {
         session.replan()
         selectFare(selectedFare)
+        pickerExpanded = false
+        mixedExpanded = true
         comparisonExpanded = true
         autoCollapseSingleFare = true
     }
@@ -738,11 +757,12 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
             when {
                 picking != null || reports.pickingPoint -> (maxHeight * .48f).coerceIn(190.dp, 360.dp)
                 compactScreen -> (maxHeight * .33f).coerceIn(150.dp, 220.dp)
+                requested && mixedExpanded && !fareTableMode -> (maxHeight * .24f).coerceIn(150.dp, 190.dp)
                 else -> (maxHeight * .30f).coerceIn(175.dp, 240.dp)
             }
         val showComparison = picking == null && ready && (!requested || comparisonExpanded)
         val fareBadge =
-            if (prices.size > 1 && plan != null) {
+            if (prices.size > 1 && plan != null && (fareTableMode || !mixedExpanded)) {
                 if (plan.fare > 0) "${plan.fare}元 · ${prices.size}档" else "0元 · ${prices.size}档"
             } else null
 
@@ -783,6 +803,8 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
                     origin = origin,
                     destination = destination,
                     plan = plan,
+                    taxiPreview = taxiPreview?.visualKey(),
+                    previewLegs = previewLegs,
                     onMapPick = onMapPick,
                     onMapStation = onMapStation,
                     onReportMissing = onReportMissing,
@@ -810,6 +832,8 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
                         origin = origin,
                         destination = destination,
                         plan = plan,
+                        taxiPreview = taxiPreview?.visualKey(),
+                        previewLegs = previewLegs,
                         onMapPick = onMapPick,
                         onMapStation = onMapStation,
                         onReportMissing = onReportMissing,
@@ -870,48 +894,84 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
                     fareBadge = fareBadge,
                     onOpenComparison =
                         if (prices.size > 1) {
-                            { comparisonExpanded = true }
+                            { if (fareTableMode) comparisonExpanded = true else mixedExpanded = true }
                         } else null,
                 )
                 if (frozen) {
                     TextButton(onClick = ::requestPlan) { Text("使用最新站点重新规划") }
                 }
+                if (ready && !requested && !fareTableMode) {
+                    TextButton(onClick = ::openFareTable) { Text("票价明细") }
+                }
+                if (requested && fareTableMode && !comparisonExpanded && prices.size <= 1) {
+                    TextButton(onClick = {
+                        fareTableMode = false
+                        mixedExpanded = true
+                    }) { Text("返回比价卡片") }
+                }
                 AnimatedVisibility(
-                    visible = showComparison,
+                    visible = fareTableMode && showComparison,
                     enter = expandVertically(tween(240)) + fadeIn(tween(200)),
                     exit = shrinkVertically(tween(220)) + fadeOut(tween(160)),
                 ) {
-                    RouteComparison(
-                        plans = plansSnapshot,
-                        sort = sort,
-                        expanded = comparisonExpanded,
-                        selectedFare = plan?.fare,
-                        pending =
-                            requested && !frozen &&
-                                loadError == null &&
-                                plansSnapshot.size + failedFares.size < prices.size,
-                        onToggle = {
-                            comparisonExpanded = !comparisonExpanded
-                            autoCollapseSingleFare = false
-                            if (comparisonExpanded && !requested) selectFare(0)
-                        },
-                        onSort = {
-                            if (!requested) selectFare(0)
-                            autoCollapseSingleFare = false
-                            sort = it
-                            comparisonExpanded = true
-                        },
-                        onSelect = { fare ->
-                            selectFare(fare)
-                            autoCollapseSingleFare = false
-                            comparisonExpanded = false
-                            pickerExpanded = false
-                        },
-                    )
+                    Column {
+                        TextButton(onClick = {
+                            fareTableMode = false
+                            mixedExpanded = true
+                        }) { Text("返回比价卡片") }
+                        RouteComparison(
+                            plans = plansSnapshot,
+                            sort = sort,
+                            expanded = comparisonExpanded,
+                            selectedFare = plan?.fare,
+                            pending =
+                                requested && !frozen &&
+                                    loadError == null &&
+                                    plansSnapshot.size + failedFares.size < prices.size,
+                            onToggle = {
+                                comparisonExpanded = !comparisonExpanded
+                                autoCollapseSingleFare = false
+                                if (comparisonExpanded && !requested) selectFare(0)
+                            },
+                            onSort = {
+                                if (!requested) selectFare(0)
+                                autoCollapseSingleFare = false
+                                sort = it
+                                comparisonExpanded = true
+                            },
+                            onSelect = { fare ->
+                                selectFare(fare)
+                                autoCollapseSingleFare = false
+                                comparisonExpanded = false
+                                pickerExpanded = false
+                            },
+                        )
+                    }
                 }
-                if (requested && origin != null && destination != null) {
-                    TaxiComparison(results, tripData, live.revision, origin, destination, rentalTiming, avoided, taxiPreferences,
-                        { saveTaxi(taxiPreferences.copy(order = it)) }, { editingTaxi = true }, ::selectFare, ::openNavigation)
+                if (requested && picking == null && !fareTableMode && origin != null && destination != null) {
+                    TaxiComparison(
+                        results, tripData, live.revision, origin, destination, rentalTiming, avoided, taxiPreferences,
+                        onOrder = { saveTaxi(taxiPreferences.copy(order = it)) },
+                        onSettings = { editingTaxi = true },
+                        expanded = mixedExpanded,
+                        onExpanded = {
+                            mixedExpanded = it
+                            if (!it && selectedTaxi != null) clearTaxiPreview()
+                        },
+                        selectedTaxi = taxiPreview?.visualKey(),
+                        onSelect = { option ->
+                            if (option.taxi == null) {
+                                selectFare(requireNotNull(option.journey).fare)
+                                mixedExpanded = false
+                                pickerExpanded = false
+                            } else {
+                                selectedTaxi = option.visualKey()
+                                cameraRequest++
+                            }
+                        },
+                        onClearTaxi = ::clearTaxiPreview,
+                        navigate = ::openNavigation,
+                    )
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 AnimatedVisibility(
@@ -938,7 +998,7 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
                     }
                 }
                 AnimatedVisibility(
-                    visible = plan != null,
+                    visible = plan != null && taxiPreview == null,
                     enter = expandVertically(tween(240)) + fadeIn(tween(220)),
                     exit = shrinkVertically(tween(180)) + fadeOut(tween(150)),
                 ) {
@@ -998,10 +1058,21 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
             editingTiming = false
         }
     }
-    if (editingTaxi) TaxiSettingsDialog(taxiPreferences, { editingTaxi = false }) {
-        saveTaxi(it)
-        editingTaxi = false
-    }
+    if (editingTaxi) TaxiSettingsDialog(
+        taxiPreferences,
+        dismiss = { editingTaxi = false },
+        showFareTable = if (ready) {
+            {
+                editingTaxi = false
+                openFareTable()
+                comparisonExpanded = true
+            }
+        } else null,
+        save = {
+            saveTaxi(it)
+            editingTaxi = false
+        },
+    )
     if (importingTrip)
         AmapImportSheet(
             liveOrigin,
@@ -1179,6 +1250,8 @@ private fun TripMapSection(
     origin: Place?,
     destination: Place?,
     plan: Journey?,
+    taxiPreview: MixedOptionKey?,
+    previewLegs: List<VisualLeg>?,
     onMapPick: (GeoPoint) -> Unit,
     onMapStation: (Station) -> Unit,
     onReportMissing: (GeoPoint) -> Unit,
@@ -1208,6 +1281,8 @@ private fun TripMapSection(
         cameraRequest = cameraRequest,
         onReportMissing = onReportMissing,
         reportPoint = reportPoint,
+        taxiPreview = taxiPreview,
+        previewLegs = previewLegs,
     )
     if (reportPoint != null) {
         Text("轻点地图选择上报位置")
