@@ -66,6 +66,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -229,12 +230,14 @@ internal fun RouteMap(
     reportPoint: GeoPoint? = null,
     taxiPreview: MixedOptionKey? = null,
     previewLegs: List<VisualLeg>? = null,
+    routeFocused: Boolean = false,
+    mapResizing: Boolean = false,
 ) {
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
     val hasBothEndpoints = origin != null && destination != null
     var showStationsOverride by remember { mutableStateOf<Boolean?>(null) }
     val showAllStations = shouldShowAllStations(hasBothEndpoints, picking, showStationsOverride)
-    val routeSelection = taxiPreview ?: route
+    val routeSelection = (taxiPreview ?: route)?.let { it to routeFocused }
     val hasRoute = routeSelection != null
     val overviewLegs = remember(previewLegs, route) { previewLegs ?: route?.visualLegs().orEmpty() }
     val routeBounds =
@@ -347,8 +350,8 @@ internal fun RouteMap(
     // Keep the viewport through both emissions, until a user requests another focus.
     val stationEdition = remember(stations) { Any() }
     val preserveViewport = remember(cameraRequest, picking) { stationEdition } !== stationEdition
-    LaunchedEffect(hasViewport, routeSelection, origin, destination, picking, preserveViewport) {
-        if (!hasViewport) return@LaunchedEffect
+    LaunchedEffect(hasViewport, routeSelection, origin, destination, picking, preserveViewport, mapResizing) {
+        if (!hasViewport || mapResizing) return@LaunchedEffect
         if (!initialized) {
             camera =
                 if (hasRoute || hasBothEndpoints) routeCamera
@@ -623,7 +626,14 @@ internal fun RouteMap(
         Canvas(
             Modifier.fillMaxSize()
                 .onSizeChanged { viewSize = it }
-                .semantics { contentDescription = "还车点地图，共 ${stations.active.size} 个站，点数字放大" }
+                .semantics {
+                    contentDescription = "还车点地图，共 ${stations.active.size} 个站，点数字放大"
+                    if (routeFocused) stateDescription = when {
+                        taxiPreview != null -> "地图路线 · ${taxiPreview.template.title}"
+                        (route?.fare ?: 0) > 0 -> "地图路线 · 轨道接驳 ${route?.fare} 元"
+                        else -> "地图路线 · 纯步骑"
+                    }
+                }
                 .pointerInput(Unit) {
                     // Observe contact lifetime without consuming the tap or the parent's unconsumed
                     // drags.
@@ -1020,7 +1030,7 @@ internal fun RouteMap(
         }
         Row(
             modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, bottom = 7.dp),
+                .padding(start = 12.dp, end = 54.dp, bottom = 7.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
             Text(

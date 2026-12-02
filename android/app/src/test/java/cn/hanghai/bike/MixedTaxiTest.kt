@@ -53,6 +53,19 @@ class MixedTaxiTest {
     }
 
     @Test
+    fun displayRoundingAndFocusOrderStayIndependentOfQuoteRanking() {
+        assertEquals("¥29–56", fareLabel(PriceRange(2931, 5582)))
+        assertEquals("¥13", fareLabel(PriceRange(1250, 1301)))
+        assertEquals("免费", fareLabel(PriceRange(0, 0)))
+        assertEquals("+¥43", fareDeltaLabel(4256))
+        assertEquals("−¥43", fareDeltaLabel(-4250))
+        assertNull(fareDeltaLabel(49))
+        val original = candidates(4000).map(MixedOption::visualKey)
+        val added = candidates(5000).map(MixedOption::visualKey).first { it !in original }
+        assertEquals(original + added, focusOrder(original, listOf(added) + original.reversed()))
+    }
+
+    @Test
     fun displaySegmentsPreserveTaxiOrderAndScaleTimeBars() {
         val options = candidates(4000)
         val direct = options.first { it.template == TaxiTemplate.Direct }

@@ -57,9 +57,6 @@ internal class TaxiSettings(context: Context) {
 
 internal fun km(metres: Double) = String.format(Locale.ROOT, "%.1f 公里", metres / 1000)
 
-internal fun yuan(cents: Int) =
-    String.format(Locale.ROOT, "%.2f", cents / 100.0).trimEnd('0').trimEnd('.')
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TaxiSettingsDialog(

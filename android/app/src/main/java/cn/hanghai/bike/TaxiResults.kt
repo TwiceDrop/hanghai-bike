@@ -1,6 +1,14 @@
 package cn.hanghai.bike
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -49,59 +57,111 @@ internal fun TaxiResultList(
     message: String?,
     refresh: () -> Unit,
     canRefresh: Boolean,
-    selectedTaxi: MixedOptionKey?,
+    focus: RouteFocus?,
     onSelect: (MixedOption) -> Unit,
-    onClearTaxi: () -> Unit,
+    onPage: (MixedOption) -> Unit,
+    onDetails: () -> Unit,
+    onOverview: () -> Unit,
     navigate: (JourneyLeg) -> Unit,
+    journeyDetails: @Composable () -> Unit,
 ) {
     val longest = options.maxOfOrNull { it.minutes } ?: 0
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("骑行与打车对比", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            TextButton(onClick = { onExpanded(!expanded) }) {
-                Text(if (expanded) "收起比价" else "查看比价")
-            }
-        }
-        if (!expanded) return@Column
-        ResultControls(order, onOrder, onSettings)
-        if (pending) LinearProgressIndicator(Modifier.fillMaxWidth())
-        message?.let {
-            Text(
-                it,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+    val renderCard: @Composable (MixedOption, Boolean, () -> Unit) -> Unit =
+        { option, selected, click ->
+            val legs = remember(option) { option.visualLegs() }
+            ResultCard(
+                option,
+                legs,
+                baseline,
+                longest,
+                selected,
+                badge =
+                    if (option == options.firstOrNull())
+                        when (order) {
+                            TaxiOrder.Balanced -> "省力推荐"
+                            TaxiOrder.Money -> "最省钱"
+                            TaxiOrder.Time -> "最快"
+                        }
+                    else null,
+                close =
+                    option.taxi != null &&
+                        options.any {
+                            it !== option && it.taxi != null && option.price.closeTo(it.price)
+                        },
+                onClick = click,
             )
-            if (options.none { option -> option.taxi != null } && canRefresh)
-                TextButton(onClick = refresh) { Text("刷新估价") }
         }
-        for ((index, option) in options.withIndex()) {
-            val id = option.visualKey()
-            key(id) {
-                val legs = remember(option) { option.visualLegs() }
-                val selected = selectedTaxi == id
-                ResultCard(
-                    option,
-                    legs,
-                    baseline,
-                    longest,
-                    selected,
-                    badge =
-                        if (index == 0)
-                            when (order) {
-                                TaxiOrder.Balanced -> "省力推荐"
-                                TaxiOrder.Money -> "最省钱"
-                                TaxiOrder.Time -> "最快"
+
+    AnimatedContent(
+        targetState = focus,
+        contentKey = { it != null },
+        transitionSpec = {
+            (fadeIn(tween(230)) + slideInVertically(tween(230)) { it / 8 }).togetherWith(
+                fadeOut(tween(160)) + slideOutVertically(tween(190)) { -it / 8 }
+            )
+        },
+        label = "routeComparison",
+    ) { state ->
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            if (state == null) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "骑行与打车对比",
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    TextButton(onClick = { onExpanded(!expanded) }) {
+                        Text(if (expanded) "收起比价" else "查看比价")
+                    }
+                }
+                if (expanded) {
+                    ResultControls(order, onOrder, onSettings)
+                    if (pending) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    message?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (options.none { option -> option.taxi != null } && canRefresh)
+                            TextButton(onClick = refresh) { Text("刷新估价") }
+                    }
+                    for (option in options) key(option.visualKey()) {
+                        renderCard(option, false) { onSelect(option) }
+                    }
+                }
+            } else {
+                val ordered =
+                    remember(state.order, options) {
+                        val byKey = options.associateBy(MixedOption::visualKey)
+                        focusOrder(state.order, byKey.keys.toList()).mapNotNull(byKey::get)
+                    }
+                if (ordered.isNotEmpty()) {
+                    RouteFocusPager(ordered, state, onPage, onDetails, onOverview, renderCard)
+                    val active = ordered.firstOrNull { it.visualKey() == state.selected }
+                    AnimatedVisibility(visible = state.details && active != null) {
+                        if (active?.taxi != null) {
+                            key(state.selected) {
+                                MixedRouteTimeline(
+                                    active,
+                                    remember(active) { active.visualLegs() },
+                                    refresh,
+                                    canRefresh,
+                                    onDetails,
+                                    navigate,
+                                )
                             }
-                        else null,
-                    close =
-                        option.taxi != null &&
-                            options.any {
-                                it !== option && it.taxi != null && option.price.closeTo(it.price)
-                            },
-                    onClick = { if (selected) onClearTaxi() else onSelect(option) },
-                )
-                if (selected && option.taxi != null)
-                    MixedRouteTimeline(option, legs, refresh, canRefresh, onClearTaxi, navigate)
+                        } else {
+                            Column {
+                                TextButton(onClick = onDetails) { Text("收起详情") }
+                                journeyDetails()
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -162,12 +222,7 @@ private fun ResultCard(
     val colors = MaterialTheme.colorScheme
     val dark = isSystemInDarkTheme()
     val price = option.price
-    val priceText =
-        when {
-            price.high == 0 -> "免费"
-            price.low == price.high -> "¥${yuan(price.low)}"
-            else -> "¥${yuan(price.low)}–${yuan(price.high)}"
-        }
+    val priceText = fareLabel(price)
     val kind =
         when {
             option.taxi != null -> option.template.title
@@ -222,16 +277,15 @@ private fun ResultCard(
                 }
             }
             RouteTimeBar(legs, option.minutes, longest, dark)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val distances = buildList {
-                    if (option.rideMetres > 0) add("骑 ${compactKm(option.rideMetres)}")
-                    option.quote?.let { add("车 ${compactKm(it.metres.toDouble())}") }
-                    if (option.quote == null && option.walkMetres > 0)
-                        add("走 ${compactKm(option.walkMetres)}")
-                }
+            val distances = buildList {
+                if (option.rideMetres > 0) add("骑 ${compactKm(option.rideMetres)}")
+                option.quote?.let { add("车 ${compactKm(it.metres.toDouble())}") }
+                if (option.quote == null && option.walkMetres > 0)
+                    add("走 ${compactKm(option.walkMetres)}")
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text(
                     (listOf(kind) + distances).joinToString(" · "),
-                    Modifier.weight(1f),
                     style = tabularStyle(MaterialTheme.typography.labelMedium),
                     color = colors.onSurfaceVariant,
                 )
@@ -241,16 +295,11 @@ private fun ResultCard(
                         ?.let(option::relativeTo)
                 if (diff != null)
                     FlowRow(
-                        modifier = Modifier.weight(1.05f),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        if (diff.cents != 0)
-                            ResultDelta(
-                                "${if (diff.cents > 0) "+" else "−"}¥${yuan(abs(diff.cents))}",
-                                diff.cents < 0,
-                                dark,
-                            )
+                        fareDeltaLabel(diff.cents)?.let { ResultDelta(it, diff.cents < 0, dark) }
                         if (diff.minutesSaved != 0)
                             ResultDelta(
                                 "${if (diff.minutesSaved > 0) "省" else "多用"}${abs(diff.minutesSaved)}分",

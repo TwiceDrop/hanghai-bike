@@ -35,7 +35,7 @@ class TaxiComparisonUiTest {
         val results = HomePlanResults(snapshot.revision) { snapshot.revision }
         val preferences = mutableStateOf(TaxiPreferences())
         val expanded = mutableStateOf(false)
-        val selected = mutableStateOf<MixedOptionKey?>(null)
+        val focus = mutableStateOf<RouteFocus?>(null)
         results.plans[0] = base
         ui.runOnUiThread {
             ui.activity.setContent {
@@ -45,6 +45,19 @@ class TaxiComparisonUiTest {
                         Column(
                             Modifier.widthIn(max = 330.dp).verticalScroll(rememberScrollState())
                         ) {
+                            val options =
+                                routeOptions(
+                                    results.plans.values,
+                                    results.taxiOptions.orEmpty(),
+                                    preferences.value,
+                                )
+                            fun select(option: MixedOption) {
+                                focus.value =
+                                    RouteFocus(
+                                        option.visualKey(),
+                                        focus.value?.order ?: options.map(MixedOption::visualKey),
+                                    )
+                            }
                             TaxiComparison(
                                 results,
                                 data,
@@ -58,9 +71,16 @@ class TaxiComparisonUiTest {
                                 {},
                                 expanded.value,
                                 { expanded.value = it },
-                                selected.value,
-                                { selected.value = it.visualKey() },
-                                { selected.value = null },
+                                options,
+                                focus.value,
+                                ::select,
+                                ::select,
+                                {
+                                    focus.value =
+                                        focus.value?.let { it.copy(details = !it.details) }
+                                },
+                                { focus.value = null },
+                                {},
                                 {},
                             )
                         }
@@ -77,33 +97,83 @@ class TaxiComparisonUiTest {
         ui.onNodeWithText("最省时").assertIsSelected()
         ui.onNodeWithText("去高德打车").assertDoesNotExist()
         ui.onNodeWithContentDescription("直接打车 ·", substring = true).performScrollTo().performClick()
-        assertEquals(TaxiTemplate.Direct, selected.value?.template)
+        assertEquals(TaxiTemplate.Direct, focus.value?.selected?.template)
+        ui.onNodeWithText("详情与步骤").performScrollTo().performClick()
         ui.onNodeWithText("去高德打车").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("刷新估价").performScrollTo().performClick()
         ui.onNodeWithText("收起详情").performScrollTo().performClick()
         ui.onNodeWithText("去高德打车").assertDoesNotExist()
+        ui.onNodeWithText("全部方案").performScrollTo().performClick()
         ui.onNodeWithText("收起比价").performScrollTo().performClick()
         ui.onNodeWithText("查看比价").assertExists()
     }
 
     @Test
-    fun homeCardSelectionUpdatesMapAndShowsTaxiTimeline() {
+    fun overviewPagerSwipeMapDetailsAndBackFollowTheSameRoute() {
         ui.enterSampleTrip()
         ui.onNodeWithText("规划路线").performScrollTo().performClick()
+        val direct = ui.onNodeWithContentDescription("直接打车 ·", substring = true)
         ui.waitUntil(180_000) {
             ui.onAllNodesWithContentDescription("直接打车 ·", substring = true)
                 .fetchSemanticsNodes()
-                .isNotEmpty()
+                .isNotEmpty() &&
+                ui.onAllNodesWithContentDescription("纯步骑 ·", substring = true)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
         }
-        val direct = ui.onNodeWithContentDescription("直接打车 ·", substring = true)
+        val pager = ui.onNodeWithTag("route-focus-pager")
+        pager.assertDoesNotExist()
         direct.performScrollTo().assertIsDisplayed()
-        capture("comparison")
+        capture("overview")
         direct.performClick()
-        ui.onNodeWithText("打车段示意").assertExists()
+
+        val routeMap = ui.onNodeWithContentDescription("还车点地图，共", substring = true)
+        val directMap =
+            SemanticsMatcher.expectValue(
+                androidx.compose.ui.semantics.SemanticsProperties.StateDescription,
+                "地图路线 · 直接打车",
+            )
+        routeMap.assert(directMap)
+        pager.performScrollTo().assertIsDisplayed()
+        val note = ui.onNodeWithText("打车段示意").getUnclippedBoundsInRoot()
+        val controls = ui.onNodeWithContentDescription("显示整条路线").getUnclippedBoundsInRoot()
+        assertTrue(note.right < controls.left)
+        capture("pager")
+        val selectedDot = hasContentDescription("方案 ", substring = true) and isSelected()
+        val label =
+            ui.onNode(selectedDot)
+                .fetchSemanticsNode()
+                .config[androidx.compose.ui.semantics.SemanticsProperties.ContentDescription]
+                .single()
+        val page = label.substringAfter("方案 ").substringBefore("，").toInt()
+        val neighbour = if (page > 1) page - 1 else page + 1
+        fun dot(index: Int) = ui.onNodeWithContentDescription("方案 $index，", substring = true)
+        pager.performTouchInput { if (page > 1) swipeRight() else swipeLeft() }
+        dot(neighbour).assertIsSelected()
+        routeMap.assert(!directMap)
+
+        // The reciprocal swipe returns to the same candidate and its orange route preview.
+        pager.performTouchInput { if (page > 1) swipeLeft() else swipeRight() }
+        dot(page).assertIsSelected()
+        routeMap.assert(directMap)
+        dot(neighbour).performScrollTo().performClick()
+        dot(neighbour).assertIsSelected()
+        routeMap.assert(!directMap)
+        dot(page).performScrollTo().performClick()
+        routeMap.assert(directMap)
+
+        ui.onNodeWithText("去高德打车").assertDoesNotExist()
+        ui.onNodeWithText("详情与步骤").performScrollTo().performClick()
         ui.onNodeWithText("去高德打车").performScrollTo().assertIsDisplayed()
-        capture("timeline")
-        ui.onNodeWithText("收起详情").performScrollTo().performClick()
-        ui.onNodeWithText("打车段示意").assertDoesNotExist()
+        capture("steps")
+        ui.runOnUiThread { ui.activity.onBackPressedDispatcher.onBackPressed() }
+        ui.onNodeWithText("去高德打车").assertDoesNotExist()
+        pager.assertExists()
+        ui.onNodeWithText("全部方案").performScrollTo().performClick()
+        pager.assertDoesNotExist()
+        direct.performScrollTo().performClick()
+        ui.runOnUiThread { ui.activity.onBackPressedDispatcher.onBackPressed() }
+        pager.assertDoesNotExist()
         ui.onNodeWithContentDescription("打车规划偏好").performScrollTo().performClick()
         ui.onNodeWithText("高德 Web 服务 Key（可选）").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("取消").performScrollTo().performClick()

@@ -32,10 +32,14 @@ internal fun TaxiComparison(
     onSettings: () -> Unit,
     expanded: Boolean,
     onExpanded: (Boolean) -> Unit,
-    selectedTaxi: MixedOptionKey?,
+    options: List<MixedOption>,
+    focus: RouteFocus?,
     onSelect: (MixedOption) -> Unit,
-    onClearTaxi: () -> Unit,
+    onPage: (MixedOption) -> Unit,
+    onDetails: () -> Unit,
+    onOverview: () -> Unit,
     navigate: (JourneyLeg) -> Unit,
+    journeyDetails: @Composable () -> Unit,
 ) {
     var refresh by remember(results) { mutableIntStateOf(0) }
     var lastRefresh by remember(results) { mutableIntStateOf(0) }
@@ -105,13 +109,7 @@ internal fun TaxiComparison(
     TaxiResultList(
         expanded = expanded,
         onExpanded = onExpanded,
-        options =
-            rankedMixed(
-                results.plans.values.map { MixedOption(TaxiTemplate.Baseline, it) } +
-                    results.taxiOptions.orEmpty(),
-                preferences.order,
-                preferences.verifiedOnly,
-            ),
+        options = options,
         baseline = base?.let { MixedOption(TaxiTemplate.Baseline, it) },
         order = preferences.order,
         onOrder = onOrder,
@@ -126,9 +124,12 @@ internal fun TaxiComparison(
             },
         refresh = { refresh++ },
         canRefresh = ready && !busy && !frozen,
-        selectedTaxi = selectedTaxi,
+        focus = focus,
         onSelect = onSelect,
-        onClearTaxi = onClearTaxi,
+        onPage = onPage,
+        onDetails = onDetails,
+        onOverview = onOverview,
         navigate = navigate,
+        journeyDetails = journeyDetails,
     )
 }

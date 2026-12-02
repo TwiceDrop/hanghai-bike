@@ -10,12 +10,15 @@ import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -418,18 +421,38 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
     var comparisonExpanded by rememberSaveable { mutableStateOf(false) }
     var mixedExpanded by rememberSaveable(origin, destination) { mutableStateOf(true) }
     var fareTableMode by rememberSaveable { mutableStateOf(false) }
-    var selectedTaxi by remember(results, taxiPreferences.policy, taxiPreferences.verifiedOnly) { mutableStateOf<MixedOptionKey?>(null) }
-    val taxiPreview = results.taxiOptions?.firstOrNull {
-        it.visualKey() == selectedTaxi && (!taxiPreferences.verifiedOnly || !it.estimatedAccess)
+    var routeFocus by remember(results, taxiPreferences.policy, taxiPreferences.verifiedOnly) {
+        mutableStateOf<RouteFocus?>(null)
     }
+    val taxiOptions = results.taxiOptions.orEmpty()
+    val options = remember(plansSnapshot, taxiOptions, taxiPreferences.order, taxiPreferences.verifiedOnly) {
+        routeOptions(plansSnapshot.values, taxiOptions, taxiPreferences)
+    }
+    val focusedOption = options.firstOrNull { it.visualKey() == routeFocus?.selected }
+    val focus = routeFocus?.takeIf { requested && !fareTableMode && focusedOption != null }
+    val taxiPreview = focusedOption?.takeIf { focus != null && it.taxi != null }
     val previewLegs = remember(taxiPreview) { taxiPreview?.visualLegs() }
-    fun clearTaxiPreview() {
-        selectedTaxi = null
-        cameraRequest++
+    fun clearRouteFocus() {
+        if (routeFocus != null) cameraRequest++
+        routeFocus = null
+    }
+    fun toggleRouteDetails() {
+        routeFocus = routeFocus?.let { it.copy(details = !it.details) }
     }
     fun openFareTable() {
-        clearTaxiPreview()
+        clearRouteFocus()
         fareTableMode = true
+    }
+
+    val candidateKeys = remember(options) { options.map(MixedOption::visualKey) }
+    LaunchedEffect(candidateKeys, requested) {
+        routeFocus?.let { current ->
+            if (!requested || current.selected !in candidateKeys) clearRouteFocus()
+            else {
+                val order = focusOrder(current.order, candidateKeys)
+                if (order != current.order) routeFocus = current.copy(order = order)
+            }
+        }
     }
 
     var pickerExpanded by rememberSaveable { mutableStateOf(true) }
@@ -583,6 +606,7 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
 
     fun update(endpoint: Endpoint, place: Place) {
         HomePerformance.event("更改行程端点")
+        clearRouteFocus()
         session.replan()
         cameraRequest++
         val resolved = data.stations.snapshots.value.resolve(place)
@@ -653,7 +677,6 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
     LaunchedEffect(picking, reports.pickingPoint) { if (picking != null || reports.pickingPoint) scroll.animateScrollTo(0) }
     fun selectFare(amount: Int) {
         if (!ready) return
-        selectedTaxi = null
         if (pinned == null) selectedOrigin = liveOrigin
         cameraRequest++
         HomePerformance.event("选择方案")
@@ -663,7 +686,17 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
         if (loadError != null || amount in failedFares) retry++
     }
 
+    fun focusOption(option: MixedOption) {
+        val selected = option.visualKey()
+        if (routeFocus?.selected == selected) return
+        if (option.taxi == null) selectFare(requireNotNull(option.journey).fare)
+        else cameraRequest++
+        routeFocus = RouteFocus(selected, routeFocus?.order ?: candidateKeys)
+    }
+
     fun requestPlan() {
+        clearRouteFocus()
+        fareTableMode = false
         session.replan()
         selectFare(selectedFare)
         pickerExpanded = false
@@ -748,28 +781,83 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
             results.publish { this.error = if (e is NoOutdoorRoute) e.message else "离线路线读取失败，点规划按钮可重试" }
         }
     }
+    val journeyDetails: @Composable () -> Unit = {
+        plan?.let { activePlan ->
+            val key = checkNotNull(routeKey)
+            RouteCard(
+                plan = activePlan,
+                openNavigation = ::openNavigation,
+                avoidedCount = sessionAvoided.size,
+                transferIds = transferIds,
+                onAvoidStation = ::avoidForTrip,
+                onClearAvoided = ::clearTripAvoidance,
+                activeLeg = relay.activeLeg,
+                completedLegs = relay.completedLegs,
+                timerActive = timer != null,
+                onSelectLeg = { leg ->
+                    if (leg != null) session.pin(tripData, activePlan, results)
+                    cameraRequest++
+                    val current = relaysByRoute[key] ?: RelayProgress()
+                    relaysByRoute = relaysByRoute + (key to current.copy(activeLeg = leg))
+                },
+                onCompleteLeg = { leg ->
+                    session.pin(tripData, activePlan, results)
+                    cameraRequest++
+                    val current = relaysByRoute[key] ?: RelayProgress()
+                    relaysByRoute =
+                        relaysByRoute + (key to current.complete(leg, activePlan.legs.size))
+                },
+                onStartTimerLeg = ::startTimer,
+                onRestartRelay = {
+                    relaysByRoute = relaysByRoute - key
+                    if (activeRelay?.routeKey == key) activeRelay = null
+                },
+                catalogById = tripSnapshot.catalog.byId,
+            )
+        }
+    }
+    val browseActive = focus != null && picking == null && !reports.pickingPoint
+    val focusScroll = rememberScrollState()
+    LaunchedEffect(browseActive) {
+        if (browseActive) focusScroll.scrollTo(0)
+    }
+    BackHandler(enabled = browseActive && !editingTaxi && !editingTiming && choosing == null && !importingTrip) {
+        if (focus?.details == true) toggleRouteDetails() else clearRouteFocus()
+    }
+
     BoxWithConstraints(
         Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
         contentAlignment = Alignment.TopCenter,
     ) {
         val compactScreen = maxHeight < 520.dp
-        val mapHeight =
+        val mapTransition = updateTransition(browseActive, label = "routeFocusMap")
+        val mapHeight by mapTransition.animateDp(transitionSpec = { tween(260) }, label = "mapHeight") { focused ->
             when {
                 picking != null || reports.pickingPoint -> (maxHeight * .48f).coerceIn(190.dp, 360.dp)
+                focused -> (maxHeight * .53f).coerceAtLeast(150.dp)
                 compactScreen -> (maxHeight * .33f).coerceIn(150.dp, 220.dp)
                 requested && mixedExpanded && !fareTableMode -> (maxHeight * .24f).coerceIn(150.dp, 190.dp)
                 else -> (maxHeight * .30f).coerceIn(175.dp, 240.dp)
             }
+        }
+        val sideInset by mapTransition.animateDp(transitionSpec = { tween(260) }, label = "sideInset") {
+            if (it) 4.dp else 15.dp
+        }
+        val mapResizing = mapTransition.currentState != mapTransition.targetState
         val showComparison = picking == null && ready && (!requested || comparisonExpanded)
         val fareBadge =
             if (prices.size > 1 && plan != null && (fareTableMode || !mixedExpanded)) {
                 if (plan.fare > 0) "${plan.fare}元 · ${prices.size}档" else "0元 · ${prices.size}档"
             } else null
 
-        Column(Modifier.widthIn(max = 650.dp).fillMaxSize().padding(horizontal = 15.dp)) {
-            HomeHeader { showingSources = true }
-            if (mapFailed) MapLoadRetry(::retryMapLoad)
-            PerformanceControls(showingPerformance) { showingPerformance = it }
+        Column(Modifier.widthIn(max = 650.dp).fillMaxSize().padding(horizontal = sideInset)) {
+            AnimatedVisibility(visible = !browseActive) {
+                Column {
+                    HomeHeader { showingSources = true }
+                    if (mapFailed) MapLoadRetry(::retryMapLoad)
+                    PerformanceControls(showingPerformance) { showingPerformance = it }
+                }
+            }
             AnimatedVisibility(
                 visible = timer != null,
                 enter = expandVertically(tween(200)) + fadeIn(tween(180)),
@@ -814,13 +902,15 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
                     picking = picking,
                     location = location,
                     avoided = avoided,
-                    highlightedLeg = relay.activeLeg,
+                    highlightedLeg = relay.activeLeg.takeIf { !browseActive || focus?.details == true },
+                    routeFocused = browseActive,
+                    mapResizing = mapResizing,
                     onCancelPicking = ::cancelPicking,
                 )
                 Spacer(Modifier.height(10.dp))
             }
             Column(
-                Modifier.weight(1f).verticalScroll(scroll).padding(bottom = 18.dp),
+                Modifier.weight(1f).verticalScroll(if (browseActive) focusScroll else scroll).padding(bottom = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (compactScreen) {
@@ -843,60 +933,69 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
                         picking = picking,
                         location = location,
                         avoided = avoided,
-                        highlightedLeg = relay.activeLeg,
+                        highlightedLeg = relay.activeLeg.takeIf { !browseActive || focus?.details == true },
+                        routeFocused = browseActive,
+                        mapResizing = mapResizing,
                         onCancelPicking = ::cancelPicking,
                     )
                 }
                 if (reports.pickingPoint) return@Column
-                TripPicker(
-                    liveOrigin,
-                    liveDestination,
-                    working,
-                    onSelect = {
-                        cancelPicking()
-                        importText = ""
-                        choosing = it
-                    },
-                    onImport = { launch ->
-                        cancelPicking()
-                        if (launch) {
+                AnimatedVisibility(
+                    visible = !browseActive,
+                    enter = expandVertically(tween(230)) + fadeIn(tween(220)),
+                    exit = shrinkVertically(tween(190)) + fadeOut(tween(160)),
+                ) {
+                    TripPicker(
+                        liveOrigin,
+                        liveDestination,
+                        working,
+                        onSelect = {
+                            cancelPicking()
                             importText = ""
-                            choosing = Endpoint.Destination
-                            if (!openAmapPicker(context))
-                                android.widget.Toast.makeText(
-                                        context,
-                                        "未找到高德地图，可粘贴已有分享或直接搜索终点。",
-                                        android.widget.Toast.LENGTH_LONG,
-                                    )
-                                    .show()
-                        } else {
-                            tripText = ""
-                            importingTrip = true
-                        }
-                    },
-                    onSwap = {
-                        session.replan()
-                        cameraRequest++
-                        selectedOrigin = liveDestination
-                        selectedDestination = liveOrigin
-                        requested = false
-                        comparisonExpanded = false
-                        pickerExpanded = true
-                        autoCollapseSingleFare = false
-                        launchError = null
-                    },
-                    onPlan = ::requestPlan,
-                    rentalTiming = rentalTiming,
-                    editTiming = { editingTiming = true },
-                    planned = plan != null,
-                    compact = !pickerExpanded,
-                    onToggleCompact = { pickerExpanded = !pickerExpanded },
-                    fareBadge = fareBadge,
-                    onOpenComparison =
-                        if (prices.size > 1) {
-                            { if (fareTableMode) comparisonExpanded = true else mixedExpanded = true }
-                        } else null,
-                )
+                            choosing = it
+                        },
+                        onImport = { launch ->
+                            cancelPicking()
+                            if (launch) {
+                                importText = ""
+                                choosing = Endpoint.Destination
+                                if (!openAmapPicker(context))
+                                    android.widget.Toast.makeText(
+                                            context,
+                                            "未找到高德地图，可粘贴已有分享或直接搜索终点。",
+                                            android.widget.Toast.LENGTH_LONG,
+                                        )
+                                        .show()
+                            } else {
+                                tripText = ""
+                                importingTrip = true
+                            }
+                        },
+                        onSwap = {
+                            clearRouteFocus()
+                            session.replan()
+                            cameraRequest++
+                            selectedOrigin = liveDestination
+                            selectedDestination = liveOrigin
+                            requested = false
+                            comparisonExpanded = false
+                            pickerExpanded = true
+                            autoCollapseSingleFare = false
+                            launchError = null
+                        },
+                        onPlan = ::requestPlan,
+                        rentalTiming = rentalTiming,
+                        editTiming = { editingTiming = true },
+                        planned = plan != null,
+                        compact = !pickerExpanded,
+                        onToggleCompact = { pickerExpanded = !pickerExpanded },
+                        fareBadge = fareBadge,
+                        onOpenComparison =
+                            if (prices.size > 1) {
+                                { if (fareTableMode) comparisonExpanded = true else mixedExpanded = true }
+                            } else null,
+                    )
+                }
                 if (frozen) {
                     TextButton(onClick = ::requestPlan) { Text("使用最新站点重新规划") }
                 }
@@ -954,23 +1053,15 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
                         onOrder = { saveTaxi(taxiPreferences.copy(order = it)) },
                         onSettings = { editingTaxi = true },
                         expanded = mixedExpanded,
-                        onExpanded = {
-                            mixedExpanded = it
-                            if (!it && selectedTaxi != null) clearTaxiPreview()
-                        },
-                        selectedTaxi = taxiPreview?.visualKey(),
-                        onSelect = { option ->
-                            if (option.taxi == null) {
-                                selectFare(requireNotNull(option.journey).fare)
-                                mixedExpanded = false
-                                pickerExpanded = false
-                            } else {
-                                selectedTaxi = option.visualKey()
-                                cameraRequest++
-                            }
-                        },
-                        onClearTaxi = ::clearTaxiPreview,
+                        onExpanded = { mixedExpanded = it },
+                        options = options,
+                        focus = focus,
+                        onSelect = ::focusOption,
+                        onPage = ::focusOption,
+                        onDetails = ::toggleRouteDetails,
+                        onOverview = ::clearRouteFocus,
                         navigate = ::openNavigation,
+                        journeyDetails = journeyDetails,
                     )
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -998,43 +1089,11 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
                     }
                 }
                 AnimatedVisibility(
-                    visible = plan != null && taxiPreview == null,
+                    visible = plan != null && !browseActive && (fareTableMode || !mixedExpanded),
                     enter = expandVertically(tween(240)) + fadeIn(tween(220)),
                     exit = shrinkVertically(tween(180)) + fadeOut(tween(150)),
                 ) {
-                    plan?.let { activePlan ->
-                        val key = checkNotNull(routeKey)
-                        RouteCard(
-                            plan = activePlan,
-                            openNavigation = ::openNavigation,
-                            avoidedCount = sessionAvoided.size,
-                            transferIds = transferIds,
-                            onAvoidStation = ::avoidForTrip,
-                            onClearAvoided = ::clearTripAvoidance,
-                            activeLeg = relay.activeLeg,
-                            completedLegs = relay.completedLegs,
-                            timerActive = timer != null,
-                            onSelectLeg = { leg ->
-                                if (leg != null) session.pin(tripData, activePlan, results)
-                                cameraRequest++
-                                val current = relaysByRoute[key] ?: RelayProgress()
-                                relaysByRoute = relaysByRoute + (key to current.copy(activeLeg = leg))
-                            },
-                            onCompleteLeg = { leg ->
-                                session.pin(tripData, activePlan, results)
-                                cameraRequest++
-                                val current = relaysByRoute[key] ?: RelayProgress()
-                                relaysByRoute =
-                                    relaysByRoute + (key to current.complete(leg, activePlan.legs.size))
-                            },
-                            onStartTimerLeg = ::startTimer,
-                            onRestartRelay = {
-                                relaysByRoute = relaysByRoute - key
-                                if (activeRelay?.routeKey == key) activeRelay = null
-                            },
-                            catalogById = tripSnapshot.catalog.byId,
-                        )
-                    }
+                    journeyDetails()
                 }
                 if (plan == null && sessionAvoided.isNotEmpty()) {
                     TemporaryAvoidanceNotice(sessionAvoided.size, ::clearTripAvoidance)
@@ -1082,6 +1141,9 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
             { importingTrip = false },
         ) { start, end, planNow ->
             if (planNow) {
+                clearRouteFocus()
+                fareTableMode = false
+                mixedExpanded = true
                 session.replan()
                 cameraRequest++
             }
@@ -1262,6 +1324,8 @@ private fun TripMapSection(
     location: GeoPoint?,
     avoided: Set<String>,
     highlightedLeg: Int?,
+    routeFocused: Boolean,
+    mapResizing: Boolean,
     onCancelPicking: () -> Unit,
 ) {
     RouteMap(
@@ -1283,6 +1347,8 @@ private fun TripMapSection(
         reportPoint = reportPoint,
         taxiPreview = taxiPreview,
         previewLegs = previewLegs,
+        routeFocused = routeFocused,
+        mapResizing = mapResizing,
     )
     if (reportPoint != null) {
         Text("轻点地图选择上报位置")

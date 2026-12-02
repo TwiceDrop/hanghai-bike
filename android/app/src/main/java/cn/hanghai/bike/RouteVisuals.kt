@@ -101,3 +101,18 @@ internal fun MixedOption.visualKey() = MixedOptionKey(template, journey?.fare, t
 
 internal fun VisualLeg.bounds(): GeoBounds =
     GeoBounds.enclosing(points + listOf(from.point, to.point))
+
+private fun wholeYuan(nonnegativeCents: Long): Long = (nonnegativeCents + 50) / 100
+
+internal fun fareLabel(price: PriceRange): String {
+    if (price.high == 0) return "免费"
+    val low = wholeYuan(price.low.toLong())
+    val high = wholeYuan(price.high.toLong())
+    return if (low == high) "¥$low" else "¥$low–$high"
+}
+
+internal fun fareDeltaLabel(cents: Int): String? {
+    val magnitude = wholeYuan(kotlin.math.abs(cents.toLong()))
+    if (magnitude == 0L) return null
+    return "${if (cents > 0) "+" else "−"}¥$magnitude"
+}
