@@ -19,21 +19,6 @@ internal class BikeData(private val app: Context, val stations: StationRepositor
     @Synchronized
     fun forStations(snapshot: StationSnapshot): HomeStationData =
         latest?.takeIf { it.snapshot === snapshot } ?: HomeStationData(this, snapshot).also { latest = it }
-
-    companion object {
-        @Volatile
-        var loaded: BikeData? = null
-            private set
-
-        @Synchronized
-        fun load(context: Context): BikeData {
-            loaded?.let { return it }
-            val app = context.applicationContext
-            val base = Catalog.load(app.assets)
-            val repository = StationRepository(base, StationOverlayStore(app, base.byId.keys))
-            return BikeData(app, repository).also { loaded = it }
-        }
-    }
 }
 
 internal class HomeStationData(data: BikeData, val snapshot: StationSnapshot) {

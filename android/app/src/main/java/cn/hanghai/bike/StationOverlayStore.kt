@@ -16,9 +16,14 @@ internal data class StoredStationOverlay(
 /** Blocking I/O. Open and use on an I/O dispatcher. The APK owns the base, the manifest cannot select it. */
 internal class StationOverlayStore(
     context: Context,
-    private val baseStationIds: Set<String>,
+    private val baseStationIds: () -> Set<String>,
     databaseName: String = "station_overlay.sqlite",
 ) : SQLiteOpenHelper(context, databaseName, null, 1) {
+    constructor(context: Context, baseStationIds: Set<String>, databaseName: String = "station_overlay.sqlite") :
+        this(context, { baseStationIds }, databaseName)
+
+    fun revision() = StationRevision(baseId, readVersion(readableDatabase).version)
+
     val baseId = context.assets.open("stations.idx").use(::stationBaseId)
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -45,7 +50,7 @@ internal class StationOverlayStore(
     fun apply(manifest: StationManifest, path: String, payload: ByteArray): Boolean {
         require(manifest.baseId == baseId) { "Station manifest belongs to a different APK base" }
         val ref = manifest.file(path)
-        val changes = StationUpdates.changes(payload, ref, baseId, baseStationIds)
+        val changes = StationUpdates.changes(payload, ref, baseId, baseStationIds())
         val db = writableDatabase
         db.beginTransaction()
         try {

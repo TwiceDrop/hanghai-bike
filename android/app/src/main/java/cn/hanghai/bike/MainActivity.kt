@@ -70,6 +70,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -86,6 +87,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.lifecycleScope
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -168,6 +170,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         HomePerformance.attach(window)
+        lifecycleScope.launch { StationDataAccess.get(applicationContext).updates.check() }
     }
 
     override fun onPause() {
@@ -202,13 +205,15 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) acceptShare(intent)
         enableEdgeToEdge()
+        StationUpdateJob.schedule(this)
+        val stationData = StationDataAccess.get(applicationContext)
         val tripSession = ViewModelProvider(this)[HomeTripSession::class.java]
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light) {
                 var loadAttempt by remember { mutableIntStateOf(0) }
                 val app by
                     produceState<AppData>(
-                        BikeData.loaded?.let { AppData.Ready(it) } ?: AppData.Loading,
+                        stationData.home?.let { AppData.Ready(it) } ?: AppData.Loading,
                         assets,
                         loadAttempt,
                     ) {
@@ -216,7 +221,7 @@ class MainActivity : ComponentActivity() {
                         value =
                             withContext(Dispatchers.IO) {
                                 try {
-                                    AppData.Ready(BikeData.load(applicationContext))
+                                    AppData.Ready(stationData.loadHome())
                                 } catch (error: Exception) {
                                     if (error is kotlinx.coroutines.CancellationException)
                                         throw error
@@ -236,7 +241,7 @@ class MainActivity : ComponentActivity() {
                     when (val loaded = app) {
                         AppData.Loading -> LoadScreen()
                         AppData.Failed -> LoadScreen { loadAttempt++ }
-                        is AppData.Ready -> BikeHome(loaded.data, tripSession, shared) { shared = null }
+                        is AppData.Ready -> BikeHome(loaded.data, stationData.updates, tripSession, shared) { shared = null }
                     }
                 }
             }
@@ -303,10 +308,11 @@ internal val PlaceSaver =
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BikeHome(data: BikeData, session: HomeTripSession, shared: String?, consumed: () -> Unit) {
+private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: HomeTripSession, shared: String?, consumed: () -> Unit) {
     var selectedOrigin by rememberSaveable(stateSaver = PlaceSaver) { mutableStateOf<Place?>(null) }
     var selectedDestination by rememberSaveable(stateSaver = PlaceSaver) { mutableStateOf<Place?>(null) }
     val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val homeScope = rememberCoroutineScope()
     val live by data.stations.snapshots.collectAsState()
     val liveData = remember(live) { data.forStations(live) }
     val pinned = session.pinned
@@ -1007,6 +1013,9 @@ private fun BikeHome(data: BikeData, session: HomeTripSession, shared: String?, 
     if (showingSources)
         SourcesSheet(
             catalog,
+            live.version,
+            updates.status,
+            { homeScope.launch { updates.check(force = true) } },
             {
                 showingSources = false
                 showingPerformance = true
