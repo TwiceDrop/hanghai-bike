@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.test.espresso.Espresso.pressBack
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import org.junit.Assert.*
@@ -190,13 +191,15 @@ class TaxiComparisonUiTest {
         ui.onNodeWithText("详情与步骤").performScrollTo().performClick()
         ui.onNodeWithText("去高德打车").performScrollTo().assertIsDisplayed()
         capture("steps")
-        ui.runOnUiThread { ui.activity.onBackPressedDispatcher.onBackPressed() }
+        pressBack()
         ui.onNodeWithText("去高德打车").assertDoesNotExist()
         pager.assertExists()
         ui.onNodeWithText("全部方案").performScrollTo().performClick()
         pager.assertDoesNotExist()
         direct.performScrollTo().performClick()
-        ui.runOnUiThread { ui.activity.onBackPressedDispatcher.onBackPressed() }
+        pager.assertIsDisplayed()
+        routeMap.assert(directMap)
+        pressBack()
         pager.assertDoesNotExist()
         ui.onNodeWithContentDescription("打车规划偏好").performScrollTo().performClick()
         ui.onNodeWithText("高德 Web 服务 Key（可选）").performScrollTo().assertIsDisplayed()
