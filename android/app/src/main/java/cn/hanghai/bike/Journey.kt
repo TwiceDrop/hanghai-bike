@@ -211,6 +211,9 @@ class JourneyPlanner(
             )
     }
 
+    internal fun returnStationAt(destination: Place, avoided: Set<String>): Station =
+        access(destination, false, avoided).station
+
     private fun minDockWalkDistance(place: Place, avoided: Set<String>): Double? {
         val exact = place.stationId?.let(catalog.byId::get)
         if (exact != null && exact.id !in avoided && bikes.outdoor(exact)) return 0.0
@@ -266,7 +269,9 @@ class JourneyPlanner(
         destination: Place,
         timing: RentalTiming = RentalTiming(),
         avoided: Set<String> = emptySet(),
-    ): Journey {
+    ): Journey = planResolved(catalog.resolve(origin), catalog.resolve(destination), timing, avoided)
+
+    private fun planResolved(origin: Place, destination: Place, timing: RentalTiming, avoided: Set<String>): Journey {
         val end = access(destination, false, avoided)
         if (origin.point.distanceTo(destination.point) < 1)
             return Journey(origin, destination, end.station, emptyList(), rentalTiming = timing)

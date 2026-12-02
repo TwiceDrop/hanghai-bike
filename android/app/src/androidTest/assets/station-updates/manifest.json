@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "base_id": "e7af3ffb964ffaf1c3d08714230a27f272755e657019435b0de99ba98f4d3934",
+  "latest_version": 1,
+  "published_at": "2026-12-01T00:00:00Z",
+  "deltas": [
+    {
+      "from_version": 0,
+      "to_version": 1,
+      "path": "delta.json",
+      "bytes": 1159,
+      "sha256": "4c6d548ce49f3ba5969985c84cd5114cc56f6c76c7f2e70daf11f11377844783"
+    }
+  ],
+  "snapshot": null
+}

@@ -194,6 +194,14 @@ internal class ImportedShops(context: Context) {
         }
     }
 
+    fun rebind(snapshot: StationSnapshot): List<Place> {
+        val previous = all()
+        val oldBase = prefs.getString("station_base_id", null)
+        val next = previous.map { snapshot.resolve(it, oldBase) }
+        if (previous != next || oldBase != snapshot.baseId) write(next, snapshot.baseId)
+        return next
+    }
+
     fun remember(place: Place) {
         write((listOf(place) + all()).distinctBy { Triple(it.name, it.point, it.stationId) }.take(60))
     }
@@ -207,13 +215,15 @@ internal class ImportedShops(context: Context) {
         return remaining
     }
 
-    private fun write(entries: List<Place>) {
+    private fun write(entries: List<Place>, baseId: String? = null) {
         val rows = org.json.JSONArray()
         for (p in entries) {
             val row = org.json.JSONArray(listOf(p.name, p.point.lon, p.point.lat))
             if (p.stationId != null) row.put(p.stationId)
             rows.put(row)
         }
-        prefs.edit().putString("places", rows.toString()).apply()
+        val editor = prefs.edit().putString("places", rows.toString())
+        if (baseId != null) editor.putString("station_base_id", baseId)
+        editor.apply()
     }
 }

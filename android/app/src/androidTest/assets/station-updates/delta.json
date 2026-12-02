@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "base_id": "e7af3ffb964ffaf1c3d08714230a27f272755e657019435b0de99ba98f4d3934",
+  "kind": "delta",
+  "from_version": 0,
+  "to_version": 1,
+  "changes": [
+    {
+      "op": "upsert",
+      "station_id": "hz:ugc:00000000-0000-4000-8000-000000000001",
+      "station": {
+        "operator": "hz",
+        "name": "下沙验收站",
+        "lon_e7": 1203352030,
+        "lat_e7": 303031590,
+        "address": "下沙测试路",
+        "aliases": [
+          "验收东门"
+        ],
+        "source": "field_review",
+        "checked": false,
+        "number": "990001",
+        "dock_count": 12,
+        "source_date": "2026-12-01"
+      }
+    },
+    {
+      "op": "upsert",
+      "station_id": "hz:101",
+      "station": {
+        "operator": "hz",
+        "name": "智格社区东门",
+        "lon_e7": 1203303220,
+        "lat_e7": 303022180,
+        "address": "下沙测试路",
+        "aliases": [],
+        "source": "field_review",
+        "checked": false,
+        "number": null,
+        "dock_count": null,
+        "source_date": null
+      }
+    },
+    {
+      "op": "retire",
+      "station_id": "hz:107"
+    }
+  ]
+}
