@@ -33,6 +33,7 @@ data class Journey(
     val legs: List<JourneyLeg>,
     val fare: Int = 0,
     val rentalTiming: RentalTiming = RentalTiming(),
+    val rideUnavailable: Boolean = false,
 ) {
     val hasEstimates = legs.any { it.path.straightLine }
     val metres = legs.sumOf { it.path.metres }
@@ -276,13 +277,14 @@ class JourneyPlanner(
         if (origin.point.distanceTo(destination.point) < 1)
             return Journey(origin, destination, end.station, emptyList(), rentalTiming = timing)
         val start = access(origin, true, avoided)
-        fun walkOnly(path: RidePath) =
+        fun walkOnly(path: RidePath, blocked: Boolean = false) =
             Journey(
                 origin,
                 destination,
                 end.station,
                 listOf(JourneyLeg(origin, destination, TravelMode.Walk, path)),
                 rentalTiming = timing,
+                rideUnavailable = blocked,
             )
         if (start.station.id == end.station.id)
             return walkOnly(
@@ -293,7 +295,7 @@ class JourneyPlanner(
             try {
                 bikes.plan(start.station, end.station, allowEstimates = true, style = timing.style)
             } catch (e: NoOutdoorRoute) {
-                return walkOnly(walks.path(origin.point, destination.point) ?: throw e)
+                return walkOnly(walks.path(origin.point, destination.point) ?: throw e, blocked = true)
             }
 
         val legs = buildList {

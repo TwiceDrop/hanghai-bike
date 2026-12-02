@@ -56,6 +56,7 @@ internal class RentalSettings(context: Context) {
 internal fun RentalSettingsDialog(
     timing: RentalTiming,
     dismiss: () -> Unit,
+    editTaxi: (() -> Unit)? = null,
     save: (RentalTiming) -> Unit,
 ) {
     var minutes by
@@ -108,6 +109,7 @@ internal fun RentalSettingsDialog(
                         FilterChip(style == option, { style = option }, { Text(option.label) })
                     }
                 }
+                if (editTaxi != null) TextButton(onClick = editTaxi) { Text("打车规划偏好") }
             }
         },
         confirmButton = {

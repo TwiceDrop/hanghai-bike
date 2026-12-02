@@ -21,10 +21,13 @@ internal class BikeData(private val app: Context, val stations: StationRepositor
         latest?.takeIf { it.snapshot === snapshot } ?: HomeStationData(this, snapshot).also { latest = it }
 }
 
-internal class HomeStationData(data: BikeData, val snapshot: StationSnapshot) {
+internal class HomeStationData(private val data: BikeData, val snapshot: StationSnapshot) {
     val map by lazy { data.map.withStations(snapshot) }
-    val planner by lazy {
-        JourneyPlanner(snapshot.catalog, Planner(snapshot.catalog, data.roads), data.walks)
+    private val bikes by lazy { Planner(snapshot.catalog, data.roads) }
+    val planner by lazy { JourneyPlanner(snapshot.catalog, bikes, data.walks) }
+    val mixedPlanner by lazy {
+        MixedTaxiPlanner(bikes.outdoorStations, planner::plan, map::taxiStreetPoints,
+            { from, to -> data.walks.path(from, to, 600.0) })
     }
 }
 
@@ -50,6 +53,7 @@ internal class HomeTripSession : ViewModel() {
 /** One origin/destination, settings and station revision. Only the initiating Main coroutine writes. */
 internal class HomePlanResults(val revision: StationRevision, private val current: () -> StationRevision) {
     val plans = mutableStateMapOf<Int, Journey>()
+    var taxiOptions by mutableStateOf<List<MixedOption>?>(null)
     val failures = mutableStateMapOf<Int, String>()
     var prices by mutableStateOf(listOf(0))
     var error by mutableStateOf<String?>(null)

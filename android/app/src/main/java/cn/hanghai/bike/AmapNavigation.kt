@@ -60,3 +60,23 @@ internal fun openAmapRoute(context: Context, intent: Intent): String? {
         "系统未允许打开高德地图，请检查应用设置后重试。路线已保留。"
     }
 }
+
+// AMap taxi products do not expose a stable public Android URI for prefilling both stops.
+// Keep both named locations (GCJ-02) available for pasting into the installed app.
+internal fun taxiAddresses(segment: TaxiSegment): String {
+    fun line(place: Place): String {
+        val point = place.point.forAmap()
+        return String.format(Locale.ROOT, "%s（%.6f,%.6f）", place.name, point.lon, point.lat)
+    }
+    return "上车：${line(segment.pickup)}\n下车：${line(segment.dropoff)}\n坐标为高德经纬度"
+}
+
+internal fun openTaxi(context: Context, segment: TaxiSegment): String {
+    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+    clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("打车上下车点", taxiAddresses(segment)))
+    val intent = context.packageManager.getLaunchIntentForPackage("com.autonavi.minimap")
+    return if (intent == null || openAmapRoute(context, intent) != null) {
+        if (clipboard != null) "上下车点已复制，请安装或打开高德地图。" else "请安装高德地图并手动输入上下车点。"
+    } else if (clipboard != null) "上下车点已复制，请在高德「打车」中确认。"
+    else "请在高德「打车」中输入上下车点。"
+}
