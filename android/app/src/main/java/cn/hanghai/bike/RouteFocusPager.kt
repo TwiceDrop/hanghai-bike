@@ -53,6 +53,13 @@ internal fun RouteFocusPager(
     card: @Composable (MixedOption, Boolean, () -> Unit) -> Unit,
 ) {
     val keys = remember(options) { options.map(MixedOption::visualKey) }
+    val pageIds =
+        remember(focus.order, keys) {
+            // Lazy layout keys must fit in an Android Bundle. Indices in the append-only focus
+            // order stay stable even when a candidate is removed or its displayed fare changes.
+            val ids = focusOrder(focus.order, keys).withIndex().associate { it.value to it.index }
+            keys.map(ids::getValue)
+        }
     val initial = keys.indexOf(focus.selected).coerceAtLeast(0)
     val pager = rememberPagerState(initialPage = initial) { keys.size }
     val scope = rememberCoroutineScope()
@@ -95,7 +102,7 @@ internal fun RouteFocusPager(
             state = pager,
             contentPadding = PaddingValues(horizontal = maxWidth * .05f),
             pageSpacing = 6.dp,
-            key = { keys[it] },
+            key = { pageIds[it] },
             verticalAlignment = Alignment.Top,
             modifier = Modifier.testTag("route-focus-pager"),
         ) { page ->
