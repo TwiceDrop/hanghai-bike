@@ -69,6 +69,9 @@ internal data class StationManifest(
             ?: throw IllegalArgumentException("Station package is not in manifest")
 }
 
+internal val stationLonE7 = 1_180_000_000..1_211_500_000
+internal val stationLatE7 = 289_800_000..310_000_000
+
 internal data class PublishedStation(
     val operator: String,
     val name: String,
@@ -84,7 +87,7 @@ internal data class PublishedStation(
 ) {
     init {
         require(operator == "hz" && name.isNotBlank())
-        require(lonE7 in 1_180_000_000..1_211_500_000 && latE7 in 289_800_000..310_000_000)
+        require(lonE7 in stationLonE7 && latE7 in stationLatE7)
         require(source in setOf("open_data", "operator", "field_review"))
         require(dockCount == null || dockCount >= 0)
     }

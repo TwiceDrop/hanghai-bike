@@ -70,6 +70,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -86,6 +87,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.lifecycleScope
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -168,6 +170,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         HomePerformance.attach(window)
+        lifecycleScope.launch { StationDataAccess.get(applicationContext).updates.check() }
     }
 
     override fun onPause() {
@@ -202,13 +205,15 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) acceptShare(intent)
         enableEdgeToEdge()
+        StationUpdateJob.schedule(this)
+        val stationData = StationDataAccess.get(applicationContext)
         val tripSession = ViewModelProvider(this)[HomeTripSession::class.java]
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light) {
                 var loadAttempt by remember { mutableIntStateOf(0) }
                 val app by
                     produceState<AppData>(
-                        BikeData.loaded?.let { AppData.Ready(it) } ?: AppData.Loading,
+                        stationData.home?.let { AppData.Ready(it) } ?: AppData.Loading,
                         assets,
                         loadAttempt,
                     ) {
@@ -216,7 +221,7 @@ class MainActivity : ComponentActivity() {
                         value =
                             withContext(Dispatchers.IO) {
                                 try {
-                                    AppData.Ready(BikeData.load(applicationContext))
+                                    AppData.Ready(stationData.loadHome())
                                 } catch (error: Exception) {
                                     if (error is kotlinx.coroutines.CancellationException)
                                         throw error
@@ -236,7 +241,7 @@ class MainActivity : ComponentActivity() {
                     when (val loaded = app) {
                         AppData.Loading -> LoadScreen()
                         AppData.Failed -> LoadScreen { loadAttempt++ }
-                        is AppData.Ready -> BikeHome(loaded.data, tripSession, shared) { shared = null }
+                        is AppData.Ready -> BikeHome(loaded.data, stationData.updates, tripSession, shared) { shared = null }
                     }
                 }
             }
@@ -303,10 +308,12 @@ internal val PlaceSaver =
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BikeHome(data: BikeData, session: HomeTripSession, shared: String?, consumed: () -> Unit) {
+private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: HomeTripSession, shared: String?, consumed: () -> Unit) {
     var selectedOrigin by rememberSaveable(stateSaver = PlaceSaver) { mutableStateOf<Place?>(null) }
     var selectedDestination by rememberSaveable(stateSaver = PlaceSaver) { mutableStateOf<Place?>(null) }
     val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val homeScope = rememberCoroutineScope()
+    val reports = rememberStationReportEditor()
     val live by data.stations.snapshots.collectAsState()
     val liveData = remember(live) { data.forStations(live) }
     val pinned = session.pinned
@@ -517,6 +524,7 @@ private fun BikeHome(data: BikeData, session: HomeTripSession, shared: String?, 
     }
     LaunchedEffect(shared) {
         if (shared != null) {
+            reports.close()
             if (choosing != null) {
                 importText = shared
             } else {
@@ -568,7 +576,24 @@ private fun BikeHome(data: BikeData, session: HomeTripSession, shared: String?, 
         launchError = null
     }
     val activePicking by rememberUpdatedState(picking)
-    val onMapPick: (GeoPoint) -> Unit = remember { { point -> tapped = PendingMapTap(point, activePicking) } }
+    val reportPoint = if (reports.pickingPoint) reports.report?.proposed?.point?.geo() else null
+    fun reportPin(point: GeoPoint): ReportPoint? = ReportPoint.from(point).also {
+        if (it == null) Toast.makeText(appContext, "请在杭海地图范围内选择杭州站点", Toast.LENGTH_SHORT).show()
+    }
+    val onReportMissing: (GeoPoint) -> Unit = remember(reports) {
+        { point ->
+            tapped = null
+            peek = null
+            reportPin(point)?.let { reports.edit(StationReport.missing(it, data.stations.snapshots.value.revision)) }
+        }
+    }
+    val onMapPick: (GeoPoint) -> Unit = remember(reports) {
+        { point ->
+            if (reports.pickingPoint) reportPin(point)?.let { reports.finishPicking(it) }
+            else tapped = PendingMapTap(point, activePicking)
+        }
+    }
+    androidx.activity.compose.BackHandler(enabled = reports.pickingPoint) { reports.finishPicking() }
     val onMapStation: (Station) -> Unit = remember {
         { station ->
             tapped = null
@@ -602,7 +627,7 @@ private fun BikeHome(data: BikeData, session: HomeTripSession, shared: String?, 
         if (endpoint == null) peek = place else update(endpoint, place)
         tapped = null
     }
-    LaunchedEffect(picking) { if (picking != null) scroll.animateScrollTo(0) }
+    LaunchedEffect(picking, reports.pickingPoint) { if (picking != null || reports.pickingPoint) scroll.animateScrollTo(0) }
     fun selectFare(amount: Int) {
         if (!ready) return
         if (pinned == null) selectedOrigin = liveOrigin
@@ -704,7 +729,7 @@ private fun BikeHome(data: BikeData, session: HomeTripSession, shared: String?, 
         val compactScreen = maxHeight < 520.dp
         val mapHeight =
             when {
-                picking != null -> (maxHeight * .48f).coerceIn(190.dp, 360.dp)
+                picking != null || reports.pickingPoint -> (maxHeight * .48f).coerceIn(190.dp, 360.dp)
                 compactScreen -> (maxHeight * .33f).coerceIn(150.dp, 220.dp)
                 else -> (maxHeight * .30f).coerceIn(175.dp, 240.dp)
             }
@@ -753,6 +778,9 @@ private fun BikeHome(data: BikeData, session: HomeTripSession, shared: String?, 
                     plan = plan,
                     onMapPick = onMapPick,
                     onMapStation = onMapStation,
+                    onReportMissing = onReportMissing,
+                    reportPoint = reportPoint,
+                    cancelReportPoint = { reports.finishPicking() },
                     mapHeight = mapHeight,
                     picking = picking,
                     location = location,
@@ -777,6 +805,9 @@ private fun BikeHome(data: BikeData, session: HomeTripSession, shared: String?, 
                         plan = plan,
                         onMapPick = onMapPick,
                         onMapStation = onMapStation,
+                        onReportMissing = onReportMissing,
+                        reportPoint = reportPoint,
+                        cancelReportPoint = { reports.finishPicking() },
                         mapHeight = mapHeight,
                         picking = picking,
                         location = location,
@@ -785,6 +816,7 @@ private fun BikeHome(data: BikeData, session: HomeTripSession, shared: String?, 
                         onCancelPicking = ::cancelPicking,
                     )
                 }
+                if (reports.pickingPoint) return@Column
                 TripPicker(
                     liveOrigin,
                     liveDestination,
@@ -1007,6 +1039,13 @@ private fun BikeHome(data: BikeData, session: HomeTripSession, shared: String?, 
     if (showingSources)
         SourcesSheet(
             catalog,
+            live.version,
+            updates.status,
+            { homeScope.launch { updates.check(force = true) } },
+            {
+                showingSources = false
+                reports.list()
+            },
             {
                 showingSources = false
                 showingPerformance = true
@@ -1105,10 +1144,15 @@ private fun BikeHome(data: BikeData, session: HomeTripSession, shared: String?, 
                     peek = null
                     launchError = openAmapRoute(context, amapRouteIntent(null, it, AmapMode.Ride))
                 },
+                onReport = { station ->
+                    peek = null
+                    reports.edit(StationReport.existing(station, live.revision))
+                },
                 onDismiss = { peek = null },
             )
         }
     }
+    StationReportSheet(reports)
 }
 
 @Composable
@@ -1122,6 +1166,9 @@ private fun TripMapSection(
     plan: Journey?,
     onMapPick: (GeoPoint) -> Unit,
     onMapStation: (Station) -> Unit,
+    onReportMissing: (GeoPoint) -> Unit,
+    reportPoint: GeoPoint?,
+    cancelReportPoint: () -> Unit,
     mapHeight: Dp,
     picking: Endpoint?,
     location: GeoPoint?,
@@ -1138,14 +1185,19 @@ private fun TripMapSection(
         onMapPick,
         onMapStation,
         Modifier.fillMaxWidth().height(mapHeight),
-        picking?.label,
+        if (reportPoint != null) "上报位置" else picking?.label,
         location,
         avoidedStations = avoided,
         highlightedLeg = highlightedLeg,
         labelStore = cityMap,
         cameraRequest = cameraRequest,
+        onReportMissing = onReportMissing,
+        reportPoint = reportPoint,
     )
-    if (picking != null) TextButton(onClick = onCancelPicking) { Text("取消地图选点") }
+    if (reportPoint != null) {
+        Text("轻点地图选择上报位置")
+        TextButton(onClick = cancelReportPoint) { Text("取消选择上报位置") }
+    } else if (picking != null) TextButton(onClick = onCancelPicking) { Text("取消地图选点") }
 }
 
 @Composable

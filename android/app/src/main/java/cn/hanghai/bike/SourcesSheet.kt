@@ -4,23 +4,39 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import java.text.DateFormat
+import java.util.Date
+import kotlinx.coroutines.flow.StateFlow
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SourcesSheet(catalog: Catalog, performance: () -> Unit, close: () -> Unit) {
+internal fun SourcesSheet(
+    catalog: Catalog,
+    version: Long,
+    checks: StateFlow<StationCheckStatus>,
+    checkNow: () -> Unit,
+    openDrafts: () -> Unit,
+    performance: () -> Unit,
+    close: () -> Unit,
+) {
+    val status by checks.collectAsState()
     ModalBottomSheet(onDismissRequest = close, shape = RoundedCornerShape(29.dp, 29.dp)) {
         Column(
-            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 28.dp),
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(11.dp),
         ) {
             Text(
@@ -29,6 +45,17 @@ internal fun SourcesSheet(catalog: Catalog, performance: () -> Unit, close: () -
                 fontWeight = FontWeight.Bold,
             )
             OutlinedButton(onClick = performance) { Text("首页性能调试") }
+            Text("站点数据版本 v$version")
+            val last = if (status.lastSuccess == 0L) "尚无记录"
+                else DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(status.lastSuccess))
+            Text("上次成功检查：$last", style = MaterialTheme.typography.bodySmall)
+            if (status.checking) Text("正在检查站点更新…")
+            else status.result?.let { Text(it.label) }
+            OutlinedButton(
+                onClick = checkNow,
+                enabled = !status.checking,
+            ) { Text("立即检查更新") }
+            OutlinedButton(onClick = openDrafts) { Text("站点上报草稿") }
             Text("本机缓存 ${catalog.stations.size} 个有效坐标点。杭州来自 2026 年 11 月公开底表，海宁来自 2023 年 7 月快照。")
             Text("部分站点已经叮达样本核对。站点坐标按跨城样本估算对齐，临近道路的接入段和停车区域需以现场为准。")
             Text(
