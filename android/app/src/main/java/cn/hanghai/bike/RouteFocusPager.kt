@@ -53,18 +53,25 @@ internal fun RouteFocusPager(
     card: @Composable (MixedOption, Boolean, () -> Unit) -> Unit,
 ) {
     val keys = remember(options) { options.map(MixedOption::visualKey) }
-    val pageIds =
-        remember(focus.order, keys) {
-            // Lazy layout keys must fit in an Android Bundle. Indices in the append-only focus
-            // order stay stable even when a candidate is removed or its displayed fare changes.
-            val ids = focusOrder(focus.order, keys).withIndex().associate { it.value to it.index }
-            keys.map(ids::getValue)
-        }
+    val pages by
+        rememberUpdatedState(
+            remember(focus.order, options) {
+                // Lazy layout keys must fit in a Bundle. IDs in this append-only order stay stable
+                // even when candidate prices change or other fares finish calculating.
+                val ids =
+                    focusOrder(focus.order, keys).withIndex().associate { it.value to it.index }
+                options.map { ids.getValue(it.visualKey()) to it }
+            }
+        )
     val initial = keys.indexOf(focus.selected).coerceAtLeast(0)
-    val pager = rememberPagerState(initialPage = initial) { keys.size }
+    val pager = rememberPagerState(initialPage = initial) { pages.size }
+    // Read the count, keys, and contents from the same snapshot. Compose's lazy item
+    // provider can use an older lambda while it observes a newer count.
+    val pageKey: (Int) -> Any = remember {
+        { index -> pages.getOrNull(index)?.first ?: (Int.MIN_VALUE + index) }
+    }
     val scope = rememberCoroutineScope()
     val updatePage by rememberUpdatedState(onPage)
-    val latestOptions by rememberUpdatedState(options)
     val selection by rememberUpdatedState(focus.selected)
     val colors = MaterialTheme.colorScheme
     var previousKeys by remember(pager) { mutableStateOf(keys) }
@@ -82,8 +89,9 @@ internal fun RouteFocusPager(
         previousKeys = keys
         snapshotFlow { pager.settledPage }
             .collect { page ->
-                latestOptions
+                pages
                     .getOrNull(page)
+                    ?.second
                     ?.takeUnless { it.visualKey() == selection }
                     ?.let(updatePage)
             }
@@ -102,11 +110,11 @@ internal fun RouteFocusPager(
             state = pager,
             contentPadding = PaddingValues(horizontal = maxWidth * .05f),
             pageSpacing = 6.dp,
-            key = { pageIds[it] },
+            key = pageKey,
             verticalAlignment = Alignment.Top,
             modifier = Modifier.testTag("route-focus-pager"),
         ) { page ->
-            val option = options[page]
+            val option = pages.getOrNull(page)?.second ?: return@HorizontalPager
             val selected = option.visualKey() == focus.selected
             card(option, selected) {
                 if (selected) onDetails() else scope.launch { pager.animateScrollToPage(page) }
