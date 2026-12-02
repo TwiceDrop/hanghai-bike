@@ -4,10 +4,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+internal data class StationRevision(val baseId: String, val version: Long)
+
 /** A complete view of one committed overlay applied to its original APK catalog. */
 internal class StationSnapshot(base: Catalog, overlay: StoredStationOverlay) {
     val baseId = overlay.baseId
     val version = overlay.state.version
+    val revision = StationRevision(baseId, version)
     val catalog: Catalog
     val hiddenBaseIds: Set<String>
     val published: Map<String, PublishedStation>
@@ -35,7 +38,15 @@ internal class StationSnapshot(base: Catalog, overlay: StoredStationOverlay) {
         }
     }
 
-    val overview by lazy { StationOverview(catalog.stations) }
+    val overview = StationOverview(catalog.stations)
+
+    fun resolve(place: Place, previousBaseId: String? = null): Place {
+        // Numeric Hangzhou IDs are row numbers within one APK catalog.
+        if (previousBaseId != null && previousBaseId != baseId &&
+            place.stationId?.matches(legacyHangzhouId) == true
+        ) return place.copy(stationId = null)
+        return catalog.resolve(place)
+    }
 }
 
 /** Construct and import on an I/O dispatcher. Readers can retain a snapshot across an entire query or plan. */

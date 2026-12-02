@@ -342,7 +342,6 @@ internal class StreetTile(
 
 internal class StreetScene(
     val tiles: List<StreetTile>,
-    val labels: List<MapPlace>,
 ) {
     // visibleTileKeys emits the complete rectangle from south-west to north-east.
     fun covers(view: GeoBounds): Boolean {

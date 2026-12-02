@@ -222,10 +222,12 @@ internal fun RouteMap(
     location: GeoPoint? = null,
     avoidedStations: Set<String> = emptySet(),
     highlightedLeg: Int? = null,
+    labelStore: CityMap? = store,
+    cameraRequest: Int = 0,
 ) {
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
     val hasBothEndpoints = origin != null && destination != null
-    var showStationsOverride by remember(origin, destination) { mutableStateOf<Boolean?>(null) }
+    var showStationsOverride by remember { mutableStateOf<Boolean?>(null) }
     val showAllStations = shouldShowAllStations(hasBothEndpoints, picking, showStationsOverride)
     val routeBounds =
         remember(route, origin, destination, stations) {
@@ -259,7 +261,7 @@ internal fun RouteMap(
     val lineOrder = remember(lines, focus) { lines.indices.sortedBy { it == focus }.toIntArray() }
     val pick by rememberUpdatedState(onPick)
     val selectStation by rememberUpdatedState(onStation)
-    var coincident by remember { mutableStateOf(emptyList<Station>()) }
+    var coincident by remember(stations) { mutableStateOf(emptyList<Station>()) }
     val dark = isSystemInDarkTheme()
     val resources = LocalContext.current.resources
     val density = LocalDensity.current
@@ -333,7 +335,11 @@ internal fun RouteMap(
     var focusedPair by remember { mutableStateOf<Pair<Place?, Place?>?>(null) }
     var focusedLegState by remember { mutableStateOf<Int?>(null) }
     var beforePick by remember { mutableStateOf<Pair<Camera, Boolean>?>(null) }
-    LaunchedEffect(hasViewport, route, origin, destination, picking) {
+    // A replacement catalog can move the endpoints and asynchronously replace the route.
+    // Keep the viewport through both emissions, until a user requests another focus.
+    val stationEdition = remember(stations) { Any() }
+    val preserveViewport = remember(cameraRequest, picking) { stationEdition } !== stationEdition
+    LaunchedEffect(hasViewport, route, origin, destination, picking, preserveViewport) {
         if (!hasViewport) return@LaunchedEffect
         if (!initialized) {
             camera =
@@ -342,6 +348,14 @@ internal fun RouteMap(
             initialized = true
         }
         val currentPair = origin to destination
+        if (preserveViewport) {
+            cameraAnimJob?.cancel()
+            focusedPair = currentPair
+            focusedRoute = route
+            focusedLegState = focus
+            return@LaunchedEffect
+        }
+        if (currentPair != focusedPair) showStationsOverride = null
         if (picking != null) {
             cameraAnimJob?.cancel()
             if (beforePick == null) beforePick = camera to showingNearby
@@ -375,8 +389,8 @@ internal fun RouteMap(
             focusedPair = currentPair
         }
     }
-    LaunchedEffect(hasViewport, focus, picking) {
-        if (!hasViewport || picking != null || route == null) return@LaunchedEffect
+    LaunchedEffect(hasViewport, focus, picking, preserveViewport) {
+        if (preserveViewport || !hasViewport || picking != null || route == null) return@LaunchedEffect
         if (focus != focusedLegState) {
             focusedLegState = focus
             animateCameraTo(focusCamera)
@@ -384,7 +398,7 @@ internal fun RouteMap(
     }
     LaunchedEffect(nearby, hasViewport, route, origin, destination, picking) {
         val (here, distance) = nearby ?: return@LaunchedEffect
-        if (!userMoved && route == null && !hasBothEndpoints && picking == null && hasViewport) {
+        if (!preserveViewport && !userMoved && route == null && !hasBothEndpoints && picking == null && hasViewport) {
             val ratio = max(1.0, viewSize.width.toDouble() / viewSize.height)
             camera = Camera(here, max(1500.0, distance * 3.5 * ratio))
             showingNearby = true
@@ -454,7 +468,8 @@ internal fun RouteMap(
         }
     val widthPx = viewSize.width
     val tileCache = remember(store, density, dark) { LruCache<StreetTileKey, StreetTile>(64) }
-    val labelCache = remember(store) { LruCache<LayerKey, List<MapPlace>>(6) }
+    val labelCache = remember(labelStore, stations) { LruCache<LayerKey, List<MapPlace>>(6) }
+    var labels by remember(labelCache) { mutableStateOf(emptyList<MapPlace>()) }
     var scene by remember(tileCache) { mutableStateOf<StreetScene?>(null) }
     var overviewImage by remember(resources, dark) { mutableStateOf<ImageBitmap?>(null) }
     val needsOverview by
@@ -488,6 +503,23 @@ internal fun RouteMap(
             overviewImage = null
         }
     }
+    LaunchedEffect(labelCache, widthPx, viewSize.height) {
+        val source = labelStore ?: return@LaunchedEffect
+        if (widthPx == 0 || viewSize.height == 0) return@LaunchedEffect
+        val aspect = viewSize.height / widthPx.toDouble()
+        snapshotFlow {
+            if (touching || camera.widthMetres >= 18_000) null
+            else LayerKey.forStreetView(camera.centre, camera.widthMetres, aspect)
+        }.collectLatest { key ->
+            if (key == null) return@collectLatest
+            labels = labelCache.get(key) ?: run {
+                delay(80)
+                runInterruptible(Dispatchers.IO) {
+                    measureHome(HomeWork.Layer) { source.labels(key.bounds, 450) }
+                }.also { labelCache.put(key, it) }
+            }
+        }
+    }
     LaunchedEffect(tileCache, widthPx, viewSize.height) {
         val mapStore = store ?: return@LaunchedEffect
         if (widthPx == 0 || viewSize.height == 0) return@LaunchedEffect
@@ -519,72 +551,39 @@ internal fun RouteMap(
             for (tile in built) tileCache.put(tile.key, tile)
         }
         snapshotFlow {
-                if (touching || camera.widthMetres >= 18_000) null
-                else {
-                    val key =
-                        LayerKey.forStreetView(
-                            camera.centre,
-                            camera.widthMetres,
-                            viewportSize.height / widthPx.toDouble(),
-                        ) ?: return@snapshotFlow null
-                    Triple(key, camera.bounds(viewportSize), camera.widthMetres)
-                }
-            }
-            .collectLatest { req ->
-                if (req == null) return@collectLatest
-                val (key, viewBounds, widthMetres) = req
-                val wanted = visibleTileKeys(viewBounds, widthMetres, dark = dark)
-                if (wanted.isEmpty()) return@collectLatest
-                val cachedLabels = labelCache.get(key)
-                val cachedTiles = expandCachedTiles(wanted, tileCache::get)
-                var resolvedLabels = cachedLabels
-                if (cachedTiles != null && cachedLabels != null) {
-                    scene = StreetScene(cachedTiles, cachedLabels)
-                } else {
-                    if (cachedTiles != null) {
-                        scene = StreetScene(cachedTiles, scene?.labels.orEmpty())
-                    }
-                    delay(80)
-                    // Read SQLite sequentially over the single read-only connection, then rasterize tiles in parallel.
-                    val (labels, decoded) =
-                        runInterruptible(Dispatchers.IO) {
-                            val l =
-                                cachedLabels
-                                    ?: measureHome(HomeWork.Layer) { mapStore.labels(key.bounds, 450) }
-                            val missing = wanted.filter { tileCache.get(it) == null }
-                            val vectors =
-                                missing.map { tileKey ->
-                                    tileKey to
-                                        measureHome(HomeWork.Layer) {
-                                            MapLayer.loadTileVectors(mapStore, tileKey)
-                                        }
-                                }
-                            l to vectors
-                        }
-                    if (cachedLabels == null) labelCache.put(key, labels)
-                    resolvedLabels = labels
-                    if (decoded.isNotEmpty()) rasterizeBatch(decoded, recordWork = true)
-                    scene =
-                        StreetScene(
-                            checkNotNull(expandCachedTiles(wanted, tileCache::get)),
-                            labels,
-                        )
-                }
-                val prefetch = ringPrefetchKeys(wanted).filter { tileCache.get(it) == null }
-                if (prefetch.isNotEmpty()) {
-                    delay(120)
-                    val ringVectors =
-                        runInterruptible(Dispatchers.IO) {
-                            prefetch.map { tileKey ->
-                                tileKey to MapLayer.loadTileVectors(mapStore, tileKey)
-                            }
-                        }
-                    rasterizeBatch(ringVectors, recordWork = false)
-                    expandCachedTiles(wanted, tileCache::get)?.let { expanded ->
-                        scene = StreetScene(expanded, resolvedLabels ?: scene?.labels.orEmpty())
+            if (touching || camera.widthMetres >= 18_000) emptyList()
+            else visibleTileKeys(camera.bounds(viewportSize), camera.widthMetres, dark = dark)
+        }.collectLatest { wanted ->
+            if (wanted.isEmpty()) return@collectLatest
+            val cachedTiles = expandCachedTiles(wanted, tileCache::get)
+            if (cachedTiles != null) {
+                scene = StreetScene(cachedTiles)
+            } else {
+                delay(80)
+                val missing = wanted.filter { tileCache.get(it) == null }
+                val decoded = runInterruptible(Dispatchers.IO) {
+                    missing.map { tileKey ->
+                        tileKey to measureHome(HomeWork.Layer) { MapLayer.loadTileVectors(mapStore, tileKey) }
                     }
                 }
+                rasterizeBatch(decoded, recordWork = true)
+                scene = StreetScene(checkNotNull(expandCachedTiles(wanted, tileCache::get)))
             }
+            val prefetch = ringPrefetchKeys(wanted).filter { tileCache.get(it) == null }
+            if (prefetch.isNotEmpty()) {
+                delay(120)
+                val ringVectors =
+                    runInterruptible(Dispatchers.IO) {
+                        prefetch.map { tileKey ->
+                            tileKey to MapLayer.loadTileVectors(mapStore, tileKey)
+                        }
+                    }
+                rasterizeBatch(ringVectors, recordWork = false)
+                expandCachedTiles(wanted, tileCache::get)?.let { expanded ->
+                    scene = StreetScene(expanded)
+                }
+            }
+        }
     }
     if (coincident.isNotEmpty()) {
         androidx.compose.material3.AlertDialog(
@@ -651,7 +650,7 @@ internal fun RouteMap(
                         camera = camera.move(previousCentroid, pan, zoom, size)
                     }
                 }
-                .pointerInput(Unit) {
+                .pointerInput(stations) {
                     detectTapGestures(
                         onTap = { tapped ->
                             val viewport = Size(size.width.toFloat(), size.height.toFloat())
@@ -736,7 +735,7 @@ internal fun RouteMap(
                     drawLabels(
                         labelPaint,
                         labelPlacementScratch,
-                        currentScene?.labels.orEmpty(),
+                        if (camera.widthMetres < 18_000) labels else emptyList(),
                         camera,
                         view,
                         origin?.let { camera.offset(it.point, size) } ?: Offset.Unspecified,

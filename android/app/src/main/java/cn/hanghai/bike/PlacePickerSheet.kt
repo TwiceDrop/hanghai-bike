@@ -55,6 +55,7 @@ internal fun PlacePicker(
     onMap: () -> Unit,
     select: (Place) -> Unit,
     retryMap: (() -> Unit)? = null,
+    stations: StationSnapshot,
 ) {
     var query by rememberSaveable(endpoint, initialText) { mutableStateOf(initialText) }
     var rawGcj by rememberSaveable { mutableStateOf(true) }
@@ -84,8 +85,8 @@ internal fun PlacePicker(
             select(imported)
         }
     }
-    var results by remember { mutableStateOf(emptyList<MapPlace>()) }
-    var busy by remember { mutableStateOf(true) }
+    var results by remember(store) { mutableStateOf(emptyList<MapPlace>()) }
+    var busy by remember(store) { mutableStateOf(true) }
     LaunchedEffect(store, query, tab, around) {
         if (showSaved) return@LaunchedEffect
         if (store == null) {
@@ -167,7 +168,7 @@ internal fun PlacePicker(
                 )
             }
             if (showSaved) {
-                ImportedPlaceList(shops, query, select)
+                ImportedPlaceList(shops, stations, query, select)
                 Spacer(Modifier.height(10.dp))
                 return@Column
             }
@@ -242,8 +243,8 @@ internal fun MapLoadRetry(onRetry: () -> Unit) {
 }
 
 @Composable
-private fun ImportedPlaceList(shops: ImportedShops, query: String, select: (Place) -> Unit) {
-    var saved by remember(shops) { mutableStateOf(shops.all()) }
+private fun ImportedPlaceList(shops: ImportedShops, stations: StationSnapshot, query: String, select: (Place) -> Unit) {
+    var saved by remember(shops, stations.revision) { mutableStateOf(shops.rebind(stations)) }
     val matches =
         remember(saved, query) {
             val key = searchKey(query)

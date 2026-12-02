@@ -11,7 +11,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private val digestPattern = Regex("[0-9a-f]{64}")
-private val legacyId = Regex("hz:[1-9][0-9]*")
+internal val legacyHangzhouId = Regex("hz:[1-9][0-9]*")
 private val communityId = Regex("hz:ugc:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 internal fun stationBaseId(input: InputStream): String {
@@ -93,7 +93,7 @@ internal data class PublishedStation(
 /** null station is a retire tombstone, including when reading a cumulative snapshot. */
 internal data class StationChange(val id: String, val station: PublishedStation?) {
     fun validateId(baseStationIds: Set<String>) {
-        require(communityId.matches(id) || legacyId.matches(id) && id in baseStationIds) {
+        require(communityId.matches(id) || legacyHangzhouId.matches(id) && id in baseStationIds) {
             "Unknown or invalid Hangzhou station ID: $id"
         }
     }

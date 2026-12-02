@@ -140,6 +140,7 @@ internal class RailNetwork(assets: AssetManager) {
         val toList = nearbyStations(destination)
         val prices = sortedSetOf(0)
         for (from in fromList) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
             val route = tree(from)
             for (to in toList) {
                 if (from == to || route.cost[route.best[to]] == Int.MAX_VALUE) continue
@@ -248,29 +249,36 @@ internal class RailNetwork(assets: AssetManager) {
 
     /** One journey shares the station-pair scan and its bike/walk connections across fare tiers. */
     inner class FarePlanner(
-        private val base: Journey,
+        private val origin: Place,
+        private val destination: Place,
+        private val timing: RentalTiming,
         private val planner: JourneyPlanner,
         private val catalog: Catalog,
         prices: List<Int>,
-        private val avoided: Set<String> = emptySet(),
+        private val avoided: Set<String>,
+        private val base: Journey?,
     ) {
-        private val options by lazy {
-            candidates(
-                base.origin,
-                base.destination,
-                prices.toSet(),
-                base.rentalTiming.pace.metresPerMinute,
-            )
-        }
+        constructor(
+            base: Journey,
+            planner: JourneyPlanner,
+            catalog: Catalog,
+            prices: List<Int>,
+            avoided: Set<String> = emptySet(),
+        ) : this(base.origin, base.destination, base.rentalTiming, planner, catalog, prices, avoided, base)
+
+        private val options by lazy { candidates(origin, destination, prices.toSet(), timing.pace.metresPerMinute) }
         private val before = StationAccessCache { station ->
-            planner.railAccess(base.origin, stations[station], base.rentalTiming, avoided)
+            planner.railAccess(origin, stations[station], timing, avoided)
         }
         private val after = StationAccessCache { station ->
-            planner.railAccess(stations[station], base.destination, base.rentalTiming, avoided)
+            planner.railAccess(stations[station], destination, timing, avoided)
+        }
+        private val destinationStation by lazy {
+            base?.returnStation ?: planner.returnStationAt(destination, avoided)
         }
 
         fun plan(price: Int): Journey {
-            if (price == 0) return base
+            if (price == 0) return base ?: planner.plan(origin, destination, timing, avoided)
             val choices =
                 options[price].orEmpty().mapNotNull { opt ->
                     val first: List<JourneyLeg>
@@ -284,12 +292,12 @@ internal class RailNetwork(assets: AssetManager) {
                     val route = first + legs(opt.from, opt.to) + last
                     val lastBike = route.lastOrNull { it.mode == TravelMode.Ride }?.to?.stationId
                     Journey(
-                        base.origin,
-                        base.destination,
-                        catalog.byId[lastBike] ?: base.returnStation,
+                        origin,
+                        destination,
+                        catalog.byId[lastBike] ?: destinationStation,
                         route,
                         opt.fare,
-                        base.rentalTiming,
+                        timing,
                     )
                 }
             return choices.minWithOrNull(railJourneyOrder) ?: error("当前行程没有 ${price} 元的轨道方案")

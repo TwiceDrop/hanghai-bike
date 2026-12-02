@@ -33,6 +33,30 @@ class StationSnapshotTest {
         assertEquals(rebound, relocated.catalog.transferFrom("杭州"))
     }
 
+    @Test fun selectionFollowsMovesButRetirementKeepsTheLastChosenCoordinate() {
+        val relocated = snapshot(StationChange(other.id, moved))
+        val retired = snapshot(StationChange(other.id, null))
+        val selection = relocated.resolve(other.asPlace())
+        assertEquals("新位置", selection.name)
+        assertEquals(GeoPoint(120.330322, 30.302218), selection.point)
+        assertEquals(other.id, selection.stationId)
+
+        val detached = retired.resolve(selection)
+        assertEquals(selection.copy(stationId = null), detached)
+        assertSame(detached, relocated.resolve(detached))
+        assertEquals(detached, relocated.resolve(selection, "other-apk"))
+        assertEquals(east.asPlace(), relocated.resolve(east.asPlace(), "other-apk"))
+        val unknown = selection.copy(stationId = "hz:unknown")
+        assertEquals(detached, relocated.resolve(unknown))
+    }
+
+    @Test fun planningRevisionIncludesBothCatalogIdentityAndOverlayVersion() {
+        val revision = snapshot().revision
+        assertEquals(StationRevision("base", 1), revision)
+        assertNotEquals(StationRevision("another-base", 1), revision)
+        assertNotEquals(StationRevision("base", 2), revision)
+    }
+
     @Test fun cumulativeOverlayIsAppliedToBaseAndRebindsExample() {
         val id = "hz:ugc:00000000-0000-4000-8000-000000000001"
         val current = snapshot(StationChange(other.id, moved), StationChange(id, moved.copy(name = "新站")))

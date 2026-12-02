@@ -62,6 +62,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -83,6 +84,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -137,39 +139,6 @@ private val Dark =
         onSurfaceVariant = Color(0xFFBCCDC0),
         outlineVariant = Color(0xFF3E4E43),
     )
-
-private class BikeData(private val context: android.content.Context) {
-    val catalog = Catalog.load(context.assets)
-    val stationOverview = StationOverview(catalog.stations)
-    @Volatile
-    var mapLoaded: CityMap? = null
-        private set
-    val railway by lazy { RailNetwork(context.assets) }
-    val planner by lazy {
-        JourneyPlanner(
-            catalog,
-            Planner(catalog, RoadNetwork.load(context)),
-            WalkNetwork.load(context),
-        )
-    }
-
-    @Synchronized
-    private fun openMapBlocking(): CityMap =
-        mapLoaded ?: CityMap.open(context).also { mapLoaded = it }
-
-    suspend fun awaitMap(): CityMap =
-        mapLoaded ?: withContext(Dispatchers.IO) { runInterruptible { openMapBlocking() } }
-
-    companion object {
-        @Volatile
-        var loaded: BikeData? = null
-            private set
-
-        @Synchronized
-        fun load(context: android.content.Context): BikeData =
-            loaded ?: BikeData(context.applicationContext).also { loaded = it }
-    }
-}
 
 private sealed interface AppData {
     data object Loading : AppData
@@ -233,6 +202,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) acceptShare(intent)
         enableEdgeToEdge()
+        val tripSession = ViewModelProvider(this)[HomeTripSession::class.java]
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light) {
                 var loadAttempt by remember { mutableIntStateOf(0) }
@@ -266,7 +236,7 @@ class MainActivity : ComponentActivity() {
                     when (val loaded = app) {
                         AppData.Loading -> LoadScreen()
                         AppData.Failed -> LoadScreen { loadAttempt++ }
-                        is AppData.Ready -> BikeHome(loaded.data, shared) { shared = null }
+                        is AppData.Ready -> BikeHome(loaded.data, tripSession, shared) { shared = null }
                     }
                 }
             }
@@ -333,20 +303,28 @@ internal val PlaceSaver =
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
+private fun BikeHome(data: BikeData, session: HomeTripSession, shared: String?, consumed: () -> Unit) {
     var selectedOrigin by rememberSaveable(stateSaver = PlaceSaver) { mutableStateOf<Place?>(null) }
-    var destination by rememberSaveable(stateSaver = PlaceSaver) { mutableStateOf<Place?>(null) }
+    var selectedDestination by rememberSaveable(stateSaver = PlaceSaver) { mutableStateOf<Place?>(null) }
     val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
-    var cityMap by remember(data) { mutableStateOf(data.mapLoaded) }
-    var mapFailed by remember(data) { mutableStateOf(false) }
-    var mapAttempt by remember(data) { mutableIntStateOf(0) }
+    val live by data.stations.snapshots.collectAsState()
+    val liveData = remember(live) { data.forStations(live) }
+    val pinned = session.pinned
+    val tripData = pinned?.stations ?: liveData
+    val tripSnapshot = tripData.snapshot
+    val catalog = live.catalog
+    var roadMap by remember(data) { mutableStateOf<CityMap?>(null) }
+    var cityMap by remember(live.revision) { mutableStateOf<CityMap?>(null) }
+    var mapFailed by remember(live.revision) { mutableStateOf(false) }
+    var mapAttempt by remember { mutableIntStateOf(0) }
     fun retryMapLoad() {
         mapFailed = false
         mapAttempt++
     }
-    LaunchedEffect(data, mapAttempt) {
+    LaunchedEffect(live.revision, mapAttempt) {
         try {
-            cityMap = data.awaitMap()
+            roadMap = runInterruptible(Dispatchers.IO) { data.map }
+            cityMap = runInterruptible(Dispatchers.IO) { liveData.map }
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             android.util.Log.w("HangHaiBike", "Could not open offline city map", e)
@@ -367,7 +345,18 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         }
     }
     val location = rememberHomeLocation()
-    val origin = selectedOrigin ?: location?.let { Place(it, "当前位置") }
+    var selectedBaseId by rememberSaveable { mutableStateOf(live.baseId) }
+    val liveOrigin = selectedOrigin?.let { live.resolve(it, selectedBaseId) } ?: location?.let { Place(it, "当前位置") }
+    val liveDestination = selectedDestination?.let { live.resolve(it, selectedBaseId) }
+    val origin = pinned?.origin ?: liveOrigin
+    val destination = pinned?.destination ?: liveDestination
+    var cameraRequest by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(live.revision) {
+        selectedOrigin = selectedOrigin?.let { live.resolve(it, selectedBaseId) }
+        selectedDestination = selectedDestination?.let { live.resolve(it, selectedBaseId) }
+        selectedBaseId = live.baseId
+        ImportedShops(appContext).rebind(live)
+    }
     val ready = origin != null && destination != null
     val context = androidx.compose.ui.platform.LocalContext.current
     val settings = remember(context) { RentalSettings(context) }
@@ -382,7 +371,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             mutableStateOf(emptySet())
         }
     val transferIds =
-        remember(data) { setOf(data.catalog.transfer.first.id, data.catalog.transfer.second.id) }
+        remember(catalog) { setOf(catalog.transfer.first.id, catalog.transfer.second.id) }
     val activePermanentAvoided =
         remember(permanentAvoided, transferIds) { (permanentAvoided - transferIds).sorted() }
     val avoided =
@@ -390,13 +379,27 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             effectiveAvoided(permanentAvoided, sessionAvoided, transferIds)
         }
     fun avoidForTrip(id: String) {
-        if (id !in transferIds) sessionAvoided = sessionAvoided + id
-    }
-    val plans =
-        remember(origin, destination, rentalTiming, avoided) {
-            androidx.compose.runtime.mutableStateMapOf<Int, Journey>()
+        if (id !in transferIds) {
+            session.replan()
+            cameraRequest++
+            sessionAvoided = sessionAvoided + id
         }
-    val plansSnapshot by remember(plans) { derivedStateOf { plans.toMap() } }
+    }
+    fun clearTripAvoidance() {
+        session.replan()
+        cameraRequest++
+        sessionAvoided = emptySet()
+    }
+    fun changePermanentAvoidance(ids: Set<String>) {
+        session.replan()
+        cameraRequest++
+        permanentAvoided = ids
+    }
+    val results = pinned?.results ?: remember(tripSnapshot.revision, origin, destination, rentalTiming, avoided) {
+        HomePlanResults(tripSnapshot.revision) { data.stations.snapshots.value.revision }
+    }
+    val plans = results.plans
+    val plansSnapshot by remember(results) { derivedStateOf { plans.toMap() } }
     var sort by rememberSaveable { mutableStateOf(RouteSort.Time) }
     var comparisonExpanded by rememberSaveable { mutableStateOf(false) }
     var pickerExpanded by rememberSaveable { mutableStateOf(true) }
@@ -461,6 +464,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             leg.to.name,
             following.map { legs[it].to.name },
         )
+        session.pin(tripData, currentPlan, results)
         timerLoaded = true
         activeRelay = BoundRentalRelay(
             currentPlan.fare, key, RentalRelay(started.startedElapsedMs, legIndex, following)
@@ -495,15 +499,12 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         }
     }
     var retry by remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    val failedFares =
-        remember(origin, destination, rentalTiming, avoided) {
-            androidx.compose.runtime.mutableStateMapOf<Int, String>()
-        }
-    var loadError by
-        remember(origin, destination, rentalTiming, avoided) { mutableStateOf<String?>(null) }
+    val failedFares = results.failures
+    val loadError = results.error
     val error = loadError ?: if (requested) failedFares[selectedFare] else null
-    val working = requested && plan == null && error == null
-    var prices by remember(origin, destination) { mutableStateOf(listOf(0)) }
+    val frozen = tripSnapshot.revision != live.revision
+    val working = requested && !frozen && plan == null && error == null
+    val prices = if (frozen) plans.keys.sorted() else results.prices
     var importText by rememberSaveable { mutableStateOf("") }
     var importingTrip by rememberSaveable { mutableStateOf(false) }
     var tripText by rememberSaveable { mutableStateOf("") }
@@ -551,7 +552,10 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
 
     fun update(endpoint: Endpoint, place: Place) {
         HomePerformance.event("更改行程端点")
-        if (endpoint == Endpoint.Origin) selectedOrigin = place else destination = place
+        session.replan()
+        cameraRequest++
+        val resolved = data.stations.snapshots.value.resolve(place)
+        if (endpoint == Endpoint.Origin) selectedOrigin = resolved else selectedDestination = resolved
         requested = false
         comparisonExpanded = false
         pickerExpanded = true
@@ -584,7 +588,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 null
             }
-        if (tapped !== tap) return@LaunchedEffect
+        if (tapped !== tap || liveData.snapshot.revision != data.stations.snapshots.value.revision) return@LaunchedEffect
         if (tap.endpoint != picking) {
             tapped = null
             return@LaunchedEffect
@@ -601,7 +605,8 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     LaunchedEffect(picking) { if (picking != null) scroll.animateScrollTo(0) }
     fun selectFare(amount: Int) {
         if (!ready) return
-        selectedOrigin = origin
+        if (pinned == null) selectedOrigin = liveOrigin
+        cameraRequest++
         HomePerformance.event("选择方案")
         selectedFare = amount
         launchError = null
@@ -609,47 +614,65 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         if (loadError != null || amount in failedFares) retry++
     }
 
-    LaunchedEffect(requested, origin, destination, rentalTiming, avoided, retry) {
-        if (!requested) return@LaunchedEffect
+    fun requestPlan() {
+        session.replan()
+        selectFare(selectedFare)
+        comparisonExpanded = true
+        autoCollapseSingleFare = true
+    }
+
+    LaunchedEffect(requested, results, live.revision, retry) {
+        if (!requested || frozen) return@LaunchedEffect
         val start = origin ?: return@LaunchedEffect
         val end = destination ?: return@LaunchedEffect
-        loadError = null
-        failedFares.clear()
+        if (!results.publish {
+                this.error = null
+                failures.clear()
+            }) return@LaunchedEffect
         try {
             val fares =
-                withContext(Dispatchers.Default) {
+                runInterruptible(Dispatchers.Default) {
                     measureHome(HomeWork.Fares) { data.railway.tripFares(start, end) }
                 }
-            prices = fares
-            val base =
-                plans[0]
-                    ?: kotlinx.coroutines
-                        .runInterruptible(Dispatchers.Default) {
-                            measureHome(HomeWork.Cycling) {
-                                data.planner.plan(start, end, rentalTiming, avoided)
-                            }
-                        }
-                        .also { plans[0] = it }
-            if (autoCollapseSingleFare) {
-                autoCollapseSingleFare = false
-                if (fares.size <= 1) {
-                    comparisonExpanded = false
-                    pickerExpanded = false
+            if (!results.publish {
+                    this.prices = fares
+                    if (selectedFare !in fares) selectedFare = 0
+                }) return@LaunchedEffect
+            val tripPlanner = runInterruptible(Dispatchers.Default) { tripData.planner }
+            val base = try {
+                plans[0] ?: runInterruptible(Dispatchers.Default) {
+                    measureHome(HomeWork.Cycling) { tripPlanner.plan(start, end, rentalTiming, avoided) }
+                }.also { journey ->
+                    if (!results.publish { plans[0] = journey }) return@LaunchedEffect
                 }
+            } catch (e: NoOutdoorRoute) {
+                if (!results.publish { failures[0] = e.message.orEmpty() }) return@LaunchedEffect
+                null
             }
-            val planner = data.railway.FarePlanner(base, data.planner, data.catalog, fares, avoided)
-            val pending = fares.filterNot(plans::containsKey).toMutableList()
+            if (!results.publish {
+                    if (autoCollapseSingleFare) {
+                        autoCollapseSingleFare = false
+                        if (fares.size <= 1) {
+                            comparisonExpanded = false
+                            pickerExpanded = false
+                        }
+                    }
+                }) return@LaunchedEffect
+            val planner = data.railway.FarePlanner(
+                start, end, rentalTiming, tripPlanner, tripSnapshot.catalog, fares, avoided, base,
+            )
+            val pending = fares.filter { it > 0 && it !in plans }.toMutableList()
             suspend fun planFare(amount: Int) {
                 try {
                     val journey =
                         runInterruptible(Dispatchers.Default) {
                             measureHome(HomeWork.Railway) { planner.plan(amount) }
                         }
-                    plans[amount] = journey
+                    results.publish { plans[amount] = journey }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: IllegalStateException) {
-                    failedFares[amount] = e.message ?: "这一档路线暂时无法计算，请重试"
+                    results.publish { failures[amount] = e.message ?: "这一档路线暂时无法计算，请重试" }
                 }
             }
             val preferred = selectedFare
@@ -671,7 +694,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            loadError = if (e is NoOutdoorRoute) e.message else "离线路线读取失败，点规划按钮可重试"
+            results.publish { this.error = if (e is NoOutdoorRoute) e.message else "离线路线读取失败，点规划按钮可重试" }
         }
     }
     BoxWithConstraints(
@@ -722,7 +745,9 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             if (!compactScreen) {
                 TripMapSection(
                     cityMap = cityMap,
-                    stations = data.stationOverview,
+                    stations = live.overview,
+                    roadMap = roadMap,
+                    cameraRequest = cameraRequest,
                     origin = origin,
                     destination = destination,
                     plan = plan,
@@ -744,7 +769,9 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                 if (compactScreen) {
                     TripMapSection(
                         cityMap = cityMap,
-                        stations = data.stationOverview,
+                        stations = live.overview,
+                        roadMap = roadMap,
+                        cameraRequest = cameraRequest,
                         origin = origin,
                         destination = destination,
                         plan = plan,
@@ -759,8 +786,8 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                     )
                 }
                 TripPicker(
-                    origin,
-                    destination,
+                    liveOrigin,
+                    liveDestination,
                     working,
                     onSelect = {
                         cancelPicking()
@@ -785,20 +812,17 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                         }
                     },
                     onSwap = {
-                        val old = origin
-                        selectedOrigin = destination
-                        destination = old
+                        session.replan()
+                        cameraRequest++
+                        selectedOrigin = liveDestination
+                        selectedDestination = liveOrigin
                         requested = false
                         comparisonExpanded = false
                         pickerExpanded = true
                         autoCollapseSingleFare = false
                         launchError = null
                     },
-                    onPlan = {
-                        selectFare(selectedFare)
-                        comparisonExpanded = true
-                        autoCollapseSingleFare = true
-                    },
+                    onPlan = ::requestPlan,
                     rentalTiming = rentalTiming,
                     editTiming = { editingTiming = true },
                     planned = plan != null,
@@ -810,6 +834,9 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                             { comparisonExpanded = true }
                         } else null,
                 )
+                if (frozen) {
+                    TextButton(onClick = ::requestPlan) { Text("使用最新站点重新规划") }
+                }
                 AnimatedVisibility(
                     visible = showComparison,
                     enter = expandVertically(tween(240)) + fadeIn(tween(200)),
@@ -821,7 +848,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                         expanded = comparisonExpanded,
                         selectedFare = plan?.fare,
                         pending =
-                            requested &&
+                            requested && !frozen &&
                                 loadError == null &&
                                 plansSnapshot.size + failedFares.size < prices.size,
                         onToggle = {
@@ -845,7 +872,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 AnimatedVisibility(
-                    visible = working && plan == null && !comparisonExpanded,
+                    visible = working && !comparisonExpanded,
                     enter = fadeIn(tween(180)),
                     exit = fadeOut(tween(140)),
                 ) {
@@ -880,15 +907,19 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                             avoidedCount = sessionAvoided.size,
                             transferIds = transferIds,
                             onAvoidStation = ::avoidForTrip,
-                            onClearAvoided = { sessionAvoided = emptySet() },
+                            onClearAvoided = ::clearTripAvoidance,
                             activeLeg = relay.activeLeg,
                             completedLegs = relay.completedLegs,
                             timerActive = timer != null,
                             onSelectLeg = { leg ->
+                                if (leg != null) session.pin(tripData, activePlan, results)
+                                cameraRequest++
                                 val current = relaysByRoute[key] ?: RelayProgress()
                                 relaysByRoute = relaysByRoute + (key to current.copy(activeLeg = leg))
                             },
                             onCompleteLeg = { leg ->
+                                session.pin(tripData, activePlan, results)
+                                cameraRequest++
                                 val current = relaysByRoute[key] ?: RelayProgress()
                                 relaysByRoute =
                                     relaysByRoute + (key to current.complete(leg, activePlan.legs.size))
@@ -898,12 +929,12 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                                 relaysByRoute = relaysByRoute - key
                                 if (activeRelay?.routeKey == key) activeRelay = null
                             },
-                            catalogById = data.catalog.byId,
+                            catalogById = tripSnapshot.catalog.byId,
                         )
                     }
                 }
                 if (plan == null && sessionAvoided.isNotEmpty()) {
-                    TemporaryAvoidanceNotice(sessionAvoided.size) { sessionAvoided = emptySet() }
+                    TemporaryAvoidanceNotice(sessionAvoided.size, ::clearTripAvoidance)
                 }
                 if (activePermanentAvoided.isNotEmpty()) {
                     PermanentAvoidanceNotice(activePermanentAvoided.size) {
@@ -916,6 +947,8 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     if (editingTiming) {
         RentalSettingsDialog(rentalTiming, dismiss = { editingTiming = false }) { timing ->
             if (timing != rentalTiming) {
+                session.replan()
+                cameraRequest++
                 settings.save(timing)
                 rentalTiming = timing
             }
@@ -924,15 +957,19 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
     }
     if (importingTrip)
         AmapImportSheet(
-            origin,
-            destination,
+            liveOrigin,
+            liveDestination,
             tripText,
             { tripText = it },
             { importingTrip = false },
         ) { start, end, planNow ->
-            if (start != null && (start != origin || planNow)) update(Endpoint.Origin, start)
-            if (planNow && start == null && selectedOrigin == null) selectedOrigin = origin
-            if (end != null && end != destination) update(Endpoint.Destination, end)
+            if (planNow) {
+                session.replan()
+                cameraRequest++
+            }
+            if (start != null && (start != liveOrigin || planNow)) update(Endpoint.Origin, start)
+            if (planNow && start == null && selectedOrigin == null) selectedOrigin = liveOrigin
+            if (end != null && end != liveDestination) update(Endpoint.Destination, end)
             selectedFare = 0
             requested = planNow
             comparisonExpanded = planNow
@@ -953,10 +990,10 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             cityMap,
             importText,
             which,
-            (if (which == Endpoint.Origin) origin?.point else destination?.point)
+            (if (which == Endpoint.Origin) liveOrigin?.point else liveDestination?.point)
                 ?: location
-                ?: origin?.point
-                ?: destination?.point,
+                ?: liveOrigin?.point
+                ?: liveDestination?.point,
             { choosing = null },
             {
                 choosing = null
@@ -964,11 +1001,12 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             },
             { update(which, it) },
             if (mapFailed) ::retryMapLoad else null,
+            live,
         )
     }
     if (showingSources)
         SourcesSheet(
-            data.catalog,
+            catalog,
             {
                 showingSources = false
                 showingPerformance = true
@@ -989,7 +1027,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     items(activePermanentAvoided, key = { it }) { id ->
-                        val station = data.catalog.byId[id]
+                        val station = catalog.byId[id]
                         Row(
                             Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1016,7 +1054,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                                 )
                             }
                             TextButton(
-                                onClick = { permanentAvoided = avoidedStore.set(id, false) }
+                                onClick = { changePermanentAvoidance(avoidedStore.set(id, false)) }
                             ) {
                                 Text("恢复")
                             }
@@ -1027,7 +1065,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             dismissButton = {
                 TextButton(
                     onClick = {
-                        permanentAvoided = avoidedStore.clear()
+                        changePermanentAvoidance(avoidedStore.clear())
                         managingPermanentAvoided = false
                     }
                 ) {
@@ -1039,17 +1077,18 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
             },
         )
     }
-    peek?.let { place ->
-        key(place) {
+    LaunchedEffect(live.revision) { peek = peek?.let(live::resolve) }
+    peek?.let(live::resolve)?.let { place ->
+        key(place, live.revision) {
             StationPeekSheet(
                 place = place,
-                station = place.stationId?.let(data.catalog.byId::get),
+                station = place.stationId?.let(catalog.byId::get),
                 transferIds = transferIds,
                 permanentAvoided = permanentAvoided,
                 avoided = avoided,
                 hasTrip = requested && ready,
                 nearby = { selected, excluded ->
-                    data.planner.nearbyStations(
+                    liveData.planner.nearbyStations(
                         selected.point,
                         excludeStationId = selected.stationId,
                         avoided = excluded,
@@ -1057,7 +1096,7 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
                 },
                 onInspect = { peek = it },
                 onSelect = ::update,
-                onTogglePermanent = { permanentAvoided = avoidedStore.toggle(it) },
+                onTogglePermanent = { changePermanentAvoidance(avoidedStore.toggle(it)) },
                 onAvoid = {
                     avoidForTrip(it)
                     peek = null
@@ -1075,6 +1114,8 @@ private fun BikeHome(data: BikeData, shared: String?, consumed: () -> Unit) {
 @Composable
 private fun TripMapSection(
     cityMap: CityMap?,
+    roadMap: CityMap?,
+    cameraRequest: Int,
     stations: StationOverview,
     origin: Place?,
     destination: Place?,
@@ -1089,7 +1130,7 @@ private fun TripMapSection(
     onCancelPicking: () -> Unit,
 ) {
     RouteMap(
-        cityMap,
+        roadMap,
         stations,
         origin,
         destination,
@@ -1101,6 +1142,8 @@ private fun TripMapSection(
         location,
         avoidedStations = avoided,
         highlightedLeg = highlightedLeg,
+        labelStore = cityMap,
+        cameraRequest = cameraRequest,
     )
     if (picking != null) TextButton(onClick = onCancelPicking) { Text("取消地图选点") }
 }

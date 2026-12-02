@@ -54,6 +54,12 @@ internal constructor(
 
     internal fun withStations(merged: List<Station>) = Catalog(merged, transferIds, exampleIds)
 
+    internal fun resolve(place: Place): Place {
+        val id = place.stationId ?: return place
+        val station = byId[id]
+        return if (station == null || station.inactive) place.copy(stationId = null) else station.asPlace()
+    }
+
     internal fun transferFrom(city: String): Pair<Station, Station>? {
         val (west, east) = transfer
         if (west.inactive || east.inactive) return null
