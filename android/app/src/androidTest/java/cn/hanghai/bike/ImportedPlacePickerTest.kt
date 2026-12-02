@@ -2,7 +2,6 @@ package cn.hanghai.bike
 
 import android.content.Context
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
@@ -12,7 +11,7 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class ImportedPlacePickerTest {
-    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    @get:Rule val ui = homeUiRule()
 
     @Test
     fun previousImportsCanBeSelectedAndDeletedIndividually() {
@@ -48,7 +47,7 @@ class ImportedPlacePickerTest {
             field.performTextReplacement("")
             val list = ui.onNode(hasScrollToIndexAction())
             val last = entries.last().name
-            list.performScrollToNode(hasText(last))
+            list.performScrollToIndex(entries.lastIndex)
             ui.onNodeWithText(last).performClick()
 
             open("终点")

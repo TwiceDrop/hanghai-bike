@@ -19,11 +19,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
 
-internal suspend fun HomePlanResults.publishTaxi(options: List<MixedOption>): Boolean {
-    currentCoroutineContext().ensureActive()
-    return publish { taxiOptions = options }
-}
+internal suspend fun HomePlanResults.publishTaxi(options: List<MixedOption>): Boolean =
+    withContext(Dispatchers.Main.immediate) {
+        currentCoroutineContext().ensureActive()
+        publish { taxiOptions = options }
+    }
 
 @Composable
 internal fun TaxiComparison(

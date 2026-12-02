@@ -72,11 +72,21 @@ internal fun taxiAddresses(segment: TaxiSegment): String {
 }
 
 internal fun openTaxi(context: Context, segment: TaxiSegment): String {
-    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
-    clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("打车上下车点", taxiAddresses(segment)))
-    val intent = context.packageManager.getLaunchIntentForPackage("com.autonavi.minimap")
+    val copied = try {
+        context.getSystemService(android.content.ClipboardManager::class.java)?.let {
+            it.setPrimaryClip(android.content.ClipData.newPlainText("打车上下车点", taxiAddresses(segment)))
+            true
+        } ?: false
+    } catch (_: SecurityException) {
+        false
+    }
+    val intent = try {
+        context.packageManager.getLaunchIntentForPackage("com.autonavi.minimap")
+    } catch (_: SecurityException) {
+        null
+    }
     return if (intent == null || openAmapRoute(context, intent) != null) {
-        if (clipboard != null) "上下车点已复制，请安装或打开高德地图。" else "请安装高德地图并手动输入上下车点。"
-    } else if (clipboard != null) "上下车点已复制，请在高德「打车」中确认。"
+        if (copied) "上下车点已复制，请安装或打开高德地图。" else "请安装高德地图并手动输入上下车点。"
+    } else if (copied) "上下车点已复制，请在高德「打车」中确认。"
     else "请在高德「打车」中输入上下车点。"
 }
