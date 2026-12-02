@@ -36,48 +36,54 @@ internal fun mapShareLink(text: String): Uri? =
         .map { Uri.parse(it.value.trimEnd(')', '）', ']', '】', '.', ',', '、')).upgradeHttp() }
         .firstOrNull(::trusted)
 
+private fun amapOffset(p: GeoPoint): GeoPoint {
+    val x = p.lon - 105
+    val y = p.lat - 35
+    val common = 2.0 / 3 * (20 * sin(6 * x * PI) + 20 * sin(2 * x * PI))
+    val dy =
+        -100 +
+            2 * x +
+            3 * y +
+            .2 * y * y +
+            .1 * x * y +
+            .2 * sqrt(abs(x)) +
+            common +
+            2.0 / 3 *
+                (20 * sin(y * PI) +
+                    40 * sin(y * PI / 3) +
+                    160 * sin(y * PI / 12) +
+                    320 * sin(y * PI / 30))
+    val dx =
+        300 +
+            x +
+            2 * y +
+            .1 * x * x +
+            .1 * x * y +
+            .1 * sqrt(abs(x)) +
+            common +
+            2.0 / 3 *
+                (20 * sin(x * PI) +
+                    40 * sin(x * PI / 3) +
+                    150 * sin(x * PI / 12) +
+                    300 * sin(x * PI / 30))
+    val radians = Math.toRadians(p.lat)
+    val ecc = .00669342162296594323
+    val magic = 1 - ecc * sin(radians).pow(2)
+    return GeoPoint(
+        Math.toDegrees(dx * sqrt(magic) / (6378245 * cos(radians))),
+        Math.toDegrees(dy * magic.pow(1.5) / (6378245 * (1 - ecc))),
+    )
+}
+
+internal fun GeoPoint.forAmap(): GeoPoint {
+    val offset = amapOffset(this)
+    return GeoPoint(lon + offset.lon, lat + offset.lat)
+}
+
 private fun GeoPoint.wgsFromAmap(): GeoPoint {
-    fun delta(p: GeoPoint): GeoPoint {
-        val x = p.lon - 105
-        val y = p.lat - 35
-        val common = 2.0 / 3 * (20 * sin(6 * x * PI) + 20 * sin(2 * x * PI))
-        val dy =
-            -100 +
-                2 * x +
-                3 * y +
-                .2 * y * y +
-                .1 * x * y +
-                .2 * sqrt(abs(x)) +
-                common +
-                2.0 / 3 *
-                    (20 * sin(y * PI) +
-                        40 * sin(y * PI / 3) +
-                        160 * sin(y * PI / 12) +
-                        320 * sin(y * PI / 30))
-        val dx =
-            300 +
-                x +
-                2 * y +
-                .1 * x * x +
-                .1 * x * y +
-                .1 * sqrt(abs(x)) +
-                common +
-                2.0 / 3 *
-                    (20 * sin(x * PI) +
-                        40 * sin(x * PI / 3) +
-                        150 * sin(x * PI / 12) +
-                        300 * sin(x * PI / 30))
-        val radians = Math.toRadians(p.lat)
-        val ecc = .00669342162296594323
-        val magic = 1 - ecc * sin(radians).pow(2)
-        return GeoPoint(
-            Math.toDegrees(dx * sqrt(magic) / (6378245 * cos(radians))),
-            Math.toDegrees(dy * magic.pow(1.5) / (6378245 * (1 - ecc))),
-        )
-    }
     var guess = this
     repeat(4) {
-        val offset = delta(guess)
+        val offset = amapOffset(guess)
         guess = GeoPoint(lon - offset.lon, lat - offset.lat)
     }
     return guess

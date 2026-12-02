@@ -368,6 +368,13 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
     val context = androidx.compose.ui.platform.LocalContext.current
     val settings = remember(context) { RentalSettings(context) }
     var rentalTiming by remember(settings) { mutableStateOf(settings.read()) }
+    val taxiSettings = remember(appContext) { TaxiSettings(appContext) }
+    var taxiPreferences by remember(taxiSettings) { mutableStateOf(taxiSettings.read()) }
+    var editingTaxi by rememberSaveable { mutableStateOf(false) }
+    fun saveTaxi(value: TaxiPreferences) {
+        taxiSettings.save(value)
+        taxiPreferences = value
+    }
     var editingTiming by rememberSaveable { mutableStateOf(false) }
     var requested by rememberSaveable { mutableStateOf(false) }
     var selectedFare by rememberSaveable(origin, destination) { mutableStateOf(0) }
@@ -902,6 +909,10 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
                         },
                     )
                 }
+                if (requested && origin != null && destination != null) {
+                    TaxiComparison(results, tripData, live.revision, origin, destination, rentalTiming, avoided, taxiPreferences,
+                        { saveTaxi(taxiPreferences.copy(order = it)) }, { editingTaxi = true }, ::selectFare, ::openNavigation)
+                }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 AnimatedVisibility(
                     visible = working && !comparisonExpanded,
@@ -977,7 +988,7 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
         }
     }
     if (editingTiming) {
-        RentalSettingsDialog(rentalTiming, dismiss = { editingTiming = false }) { timing ->
+        RentalSettingsDialog(rentalTiming, dismiss = { editingTiming = false }, editTaxi = { editingTaxi = true }) { timing ->
             if (timing != rentalTiming) {
                 session.replan()
                 cameraRequest++
@@ -986,6 +997,10 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
             }
             editingTiming = false
         }
+    }
+    if (editingTaxi) TaxiSettingsDialog(taxiPreferences, { editingTaxi = false }) {
+        saveTaxi(it)
+        editingTaxi = false
     }
     if (importingTrip)
         AmapImportSheet(

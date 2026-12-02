@@ -4,7 +4,6 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.*
 import org.junit.Rule
@@ -13,7 +12,7 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class StationReportUiTest {
-    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    @get:Rule val ui = homeUiRule()
 
     @Test fun onlyTheHangzhouStationSheetOffersReportingForItsOwnId() {
         val hz = Station("hz:101", "杭州东门", "杭州", GeoPoint(120.33, 30.30), "0101", true, "", "", false)

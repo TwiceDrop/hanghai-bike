@@ -14,7 +14,6 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -55,7 +54,7 @@ internal fun AndroidComposeTestRule<*, MainActivity>.enterSampleTrip() {
 
 @RunWith(AndroidJUnit4::class)
 class AmapHandoffTest {
-    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    @get:Rule val ui = homeUiRule()
 
     @Test
     fun destinationOpensAmapAndAcceptsCopiedPlace() {

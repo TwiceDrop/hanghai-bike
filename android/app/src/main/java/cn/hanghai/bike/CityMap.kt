@@ -453,10 +453,10 @@ class CityMap private constructor(
         }
     }
 
-    fun geometry(b: GeoBounds, detail: Int, draw: (Int, ByteArray) -> Unit) {
+    fun geometry(b: GeoBounds, detail: Int, exact: Boolean = false, draw: (Int, ByteArray) -> Unit) {
         val columns = tileRange(b.west, b.east).joinToString(",")
         val rows = tileRange(b.south, b.north).joinToString(",")
-        val geom = if (detail <= 2) "coalesce(f.coarse,f.geom)" else "f.geom"
+        val geom = if (!exact && detail <= 2) "coalesce(f.coarse,f.geom)" else "f.geom"
         db.rawQuery(
                 "SELECT f.kind,$geom FROM features f WHERE f.rowid IN (SELECT id FROM tiles WHERE x IN ($columns) AND y IN ($rows) AND detail<=?) AND f.west<=? AND f.east>=? AND f.south<=? AND f.north>=?",
                 arrayOf(
