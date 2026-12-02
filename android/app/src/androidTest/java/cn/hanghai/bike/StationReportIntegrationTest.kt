@@ -42,7 +42,7 @@ class StationReportIntegrationTest {
             val body = report.issueBody()
             val uri = report.prefillUrl()!!
             assertEquals("github.com", uri.host)
-            assertEquals("/TwiceDrop/hanghai-bike-data/issues/new", uri.path)
+            assertEquals("/TwiceDrop/hanghai-bike/issues/new", uri.path)
             assertEquals(body, uri.getQueryParameter("body"))
             val json = extract(body)
             assertEquals(report.reportId, json.getString("report_id"))

@@ -5,3 +5,5 @@
 [下载 Android v0.5.17 正式包](https://github.com/TwiceDrop/hanghai-bike/releases/download/v0.5.17/hanghai-bike-0.5.17.apk) · [下载各线及全网普通成人单程票价表](https://github.com/TwiceDrop/hanghai-bike/raw/refs/heads/downloads/v0.5.17/rail-fares.xlsx) · [Android 构建与固定签名说明](android/README.md#安装包签名)
 
 在首页右上角点 ⓘ →「首页性能调试」可采集慢帧、标记卡顿并导出 CSV。[采集与读表说明](android/README.md#首页性能调试)
+
+杭州站点上报、审核和热更新发布见[站点维护说明](tools/stations/README.md)。

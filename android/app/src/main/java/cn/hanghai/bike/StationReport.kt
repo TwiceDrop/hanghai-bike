@@ -94,7 +94,7 @@ internal data class StationReport(
     }
 
     companion object {
-        val issuePage: Uri get() = Uri.parse("https://github.com/TwiceDrop/hanghai-bike-data/issues/new")
+        val issuePage: Uri get() = Uri.parse("https://github.com/TwiceDrop/hanghai-bike/issues/new")
 
         fun missing(point: ReportPoint, revision: StationRevision) = StationReport(
             UUID.randomUUID().toString(), StationReportType.Add, revision, null, null, ReportSite(point, "", "", ""),

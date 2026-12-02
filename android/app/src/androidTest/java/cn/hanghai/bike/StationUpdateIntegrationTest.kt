@@ -78,6 +78,17 @@ class StationUpdateIntegrationTest {
         prefs.edit().clear().commit()
     }
 
+    @Test fun configuredSourceRequestsManifestInTheMainRepositoryPagesTree() = runBlocking {
+        val sources = context.resources.getStringArray(R.array.station_update_sources).map(::URI)
+        publish(latest = 0, gap = true)
+        val client = client(sources)
+        assertEquals(StationCheckResult.Current, client.check(force = true).result)
+        assertEquals(
+            listOf(URI("https://twicedrop.github.io/hanghai-bike/stations/$base/manifest.json")),
+            requests,
+        )
+    }
+
     @Test fun coldJobCommitsConsecutiveDeltasAndTheNextHomeSeesTheDiskVersion() = runBlocking {
         val client = client()
         assertEquals(StationCheckResult.Updated, client.check().result)

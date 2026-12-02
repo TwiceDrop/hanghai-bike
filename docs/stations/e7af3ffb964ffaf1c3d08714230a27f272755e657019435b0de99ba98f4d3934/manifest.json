@@ -1,0 +1,13 @@
+{
+  "base_id": "e7af3ffb964ffaf1c3d08714230a27f272755e657019435b0de99ba98f4d3934",
+  "deltas": [],
+  "latest_version": 0,
+  "published_at": "2026-12-02T05:52:21Z",
+  "schema_version": 1,
+  "snapshot": {
+    "bytes": 189,
+    "path": "snapshots/v0.json",
+    "sha256": "9f0ec55adb9dc00fa470ef5d3422eff3edec74a07a0df3cee44741908d2d05ee",
+    "to_version": 0
+  }
+}
