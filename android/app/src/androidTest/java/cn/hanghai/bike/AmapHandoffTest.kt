@@ -124,7 +124,7 @@ class AmapHandoffTest {
         ui.onNodeWithText("确认并规划").performScrollTo().performClick()
         ui.onNodeWithText("Park").assertExists()
         ui.onNodeWithText("Cafe").assertExists()
-        ui.onNodeWithText("收起表格").assertExists()
+        ui.onNodeWithText("收起比价").assertExists()
     }
 
     @Test
@@ -133,6 +133,7 @@ class AmapHandoffTest {
             ui.waitUntil(120_000) { ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
         }
         ui.enterSampleTrip()
+        ui.onNodeWithText("票价明细").performScrollTo().performClick()
         waitText("按时间排序")
         val ctx = ui.activity
         val send =
@@ -271,6 +272,12 @@ class AmapHandoffTest {
             ui.onNodeWithContentDescription("放大地图").performClick()
             ui.onNodeWithContentDescription("查看全部还车点").performClick()
             ui.onNodeWithText(label).performScrollTo().performClick()
+            ui.waitUntil(180_000) {
+                ui.onAllNodesWithContentDescription("纯步骑 ·", substring = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithContentDescription("纯步骑 ·", substring = true).performScrollTo().performClick()
+            ui.onNodeWithText("详情与步骤").performScrollTo().performClick()
             ui.waitUntil(180_000) {
                 ui.onAllNodesWithText("打开高德骑行").fetchSemanticsNodes().isNotEmpty()
             }

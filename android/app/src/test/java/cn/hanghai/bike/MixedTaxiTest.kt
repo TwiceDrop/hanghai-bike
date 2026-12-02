@@ -53,6 +53,50 @@ class MixedTaxiTest {
     }
 
     @Test
+    fun displayRoundingAndFocusOrderStayIndependentOfQuoteRanking() {
+        assertEquals("¥29–56", fareLabel(PriceRange(2931, 5582)))
+        assertEquals("¥13", fareLabel(PriceRange(1250, 1301)))
+        assertEquals("免费", fareLabel(PriceRange(0, 0)))
+        assertEquals("+¥43", fareDeltaLabel(4256))
+        assertEquals("−¥43", fareDeltaLabel(-4250))
+        assertNull(fareDeltaLabel(49))
+        val original = candidates(4000).map(MixedOption::visualKey)
+        val added = candidates(5000).map(MixedOption::visualKey).first { it !in original }
+        assertEquals(original + added, focusOrder(original, listOf(added) + original.reversed()))
+    }
+
+    @Test
+    fun displaySegmentsPreserveTaxiOrderAndScaleTimeBars() {
+        val options = candidates(4000)
+        val direct = options.first { it.template == TaxiTemplate.Direct }
+        val first = options.first { it.template == TaxiTemplate.RideFirst }
+        val last = options.first { it.template == TaxiTemplate.RideLast }
+        assertEquals(listOf(RouteMode.Taxi), direct.visualLegs().map { it.mode })
+        assertEquals(direct.taxi!!.pickup.point, direct.visualLegs().single().points.first())
+        assertEquals(
+            listOf(RouteMode.Walk, RouteMode.Taxi),
+            first.visualLegs().takeLast(2).map { it.mode },
+        )
+        assertEquals(
+            listOf(RouteMode.Taxi, RouteMode.Walk),
+            last.visualLegs().take(2).map { it.mode },
+        )
+        for (option in listOf(first, last)) {
+            val legs = option.visualLegs()
+            assertEquals(1, legs.count { it.mode == RouteMode.Taxi })
+            assertTrue(legs.zipWithNext().all { (a, b) -> a.to.point == b.from.point })
+            val slices = routeBarSlices(legs)
+            assertEquals(1f, slices.sumOf { it.fraction.toDouble() }.toFloat(), .001f)
+            assertEquals(legs.map { it.mode }, slices.map { it.mode })
+            assertTrue(slices.all { it.fraction > 0 })
+        }
+        assertEquals(.18f, routeBarLength(1, 100), .001f)
+        assertEquals(.5f, routeBarLength(30, 60), .001f)
+        assertEquals(1f, routeBarLength(60, 60), .001f)
+        assertEquals(0f, routeBarLength(0, 0), .001f)
+    }
+
+    @Test
     fun shortTripStaysOnBikeUnlessRequestedOrUnavailable() {
         assertEquals(listOf(TaxiTemplate.Baseline), candidates(900).map { it.template })
         assertTrue(

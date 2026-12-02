@@ -17,8 +17,10 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -64,6 +66,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -225,18 +228,24 @@ internal fun RouteMap(
     cameraRequest: Int = 0,
     onReportMissing: (GeoPoint) -> Unit = {},
     reportPoint: GeoPoint? = null,
+    taxiPreview: MixedOptionKey? = null,
+    previewLegs: List<VisualLeg>? = null,
+    routeFocused: Boolean = false,
+    mapResizing: Boolean = false,
 ) {
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
     val hasBothEndpoints = origin != null && destination != null
     var showStationsOverride by remember { mutableStateOf<Boolean?>(null) }
     val showAllStations = shouldShowAllStations(hasBothEndpoints, picking, showStationsOverride)
+    val routeSelection = (taxiPreview ?: route)?.let { it to routeFocused }
+    val hasRoute = routeSelection != null
+    val overviewLegs = remember(previewLegs, route) { previewLegs ?: route?.visualLegs().orEmpty() }
     val routeBounds =
-        remember(route, origin, destination, stations) {
+        remember(overviewLegs, origin, destination, stations) {
             when {
-                route != null ->
-                    GeoBounds.enclosing(
-                        route.points.ifEmpty { listOf(route.origin.point, route.destination.point) }
-                    )
+                overviewLegs.isNotEmpty() -> GeoBounds.enclosing(
+                    overviewLegs.flatMap { it.points + listOf(it.from.point, it.to.point) }
+                )
                 origin != null && destination != null ->
                     GeoBounds.enclosing(listOf(origin.point, destination.point))
                 else -> stations.bounds
@@ -246,10 +255,10 @@ internal fun RouteMap(
     var touching by remember { mutableStateOf(false) }
     val animScope = rememberCoroutineScope()
     var cameraAnimJob by remember { mutableStateOf<Job?>(null) }
-    val lines = remember(route) { route?.legs.orEmpty().map(::ProjectedLeg) }
-    val focus = highlightedLeg?.takeIf { it in lines.indices }
+    val lines = remember(overviewLegs) { overviewLegs.map(::ProjectedLeg) }
+    val focus = highlightedLeg?.takeIf { taxiPreview == null && it in lines.indices }
     val legWeights =
-        key(route) {
+        key(routeSelection) {
             lines.mapIndexed { index, _ ->
                 animateFloatAsState(
                     targetValue = if (focus == null || index == focus) 1f else 0f,
@@ -272,7 +281,7 @@ internal fun RouteMap(
         remember(routeBounds, viewSize, density) { fitCameraInSafeArea(routeBounds, viewSize, density) }
     val focusCamera =
         remember(lines, focus, viewSize, density, routeCamera) {
-            if (focus != null) fitCameraInSafeArea(legGeoBounds(lines[focus].leg), viewSize, density)
+            if (focus != null) fitCameraInSafeArea(lines[focus].leg.bounds(), viewSize, density)
             else routeCamera
         }
     var userMoved by remember { mutableStateOf(false) }
@@ -333,7 +342,7 @@ internal fun RouteMap(
             }
     }
     var initialized by remember { mutableStateOf(false) }
-    var focusedRoute by remember { mutableStateOf<Journey?>(null) }
+    var focusedRoute by remember { mutableStateOf<Any?>(null) }
     var focusedPair by remember { mutableStateOf<Pair<Place?, Place?>?>(null) }
     var focusedLegState by remember { mutableStateOf<Int?>(null) }
     var beforePick by remember { mutableStateOf<Pair<Camera, Boolean>?>(null) }
@@ -341,11 +350,11 @@ internal fun RouteMap(
     // Keep the viewport through both emissions, until a user requests another focus.
     val stationEdition = remember(stations) { Any() }
     val preserveViewport = remember(cameraRequest, picking) { stationEdition } !== stationEdition
-    LaunchedEffect(hasViewport, route, origin, destination, picking, preserveViewport) {
-        if (!hasViewport) return@LaunchedEffect
+    LaunchedEffect(hasViewport, routeSelection, origin, destination, picking, preserveViewport, mapResizing) {
+        if (!hasViewport || mapResizing) return@LaunchedEffect
         if (!initialized) {
             camera =
-                if (route != null || hasBothEndpoints) routeCamera
+                if (hasRoute || hasBothEndpoints) routeCamera
                 else Camera.fit(stations.bounds, viewSize)
             initialized = true
         }
@@ -353,7 +362,7 @@ internal fun RouteMap(
         if (preserveViewport) {
             cameraAnimJob?.cancel()
             focusedPair = currentPair
-            focusedRoute = route
+            focusedRoute = routeSelection
             focusedLegState = focus
             return@LaunchedEffect
         }
@@ -370,13 +379,13 @@ internal fun RouteMap(
                     ?: destination?.point
             if (target != null) camera = Camera(target, 3200.0)
         } else {
-            if (route != null && route != focusedRoute) {
+            if (hasRoute && routeSelection != focusedRoute) {
                 showStationsOverride = null
                 animateCameraTo(routeCamera)
                 userMoved = true
                 showingNearby = false
                 focusedLegState = focus
-            } else if (route == null && hasBothEndpoints && currentPair != focusedPair) {
+            } else if (!hasRoute && hasBothEndpoints && (currentPair != focusedPair || focusedRoute != null)) {
                 animateCameraTo(routeCamera)
                 userMoved = true
                 showingNearby = false
@@ -387,20 +396,20 @@ internal fun RouteMap(
                 }
             }
             beforePick = null
-            focusedRoute = route
+            focusedRoute = routeSelection
             focusedPair = currentPair
         }
     }
     LaunchedEffect(hasViewport, focus, picking, preserveViewport) {
-        if (preserveViewport || !hasViewport || picking != null || route == null) return@LaunchedEffect
+        if (preserveViewport || !hasViewport || picking != null || !hasRoute) return@LaunchedEffect
         if (focus != focusedLegState) {
             focusedLegState = focus
             animateCameraTo(focusCamera)
         }
     }
-    LaunchedEffect(nearby, hasViewport, route, origin, destination, picking) {
+    LaunchedEffect(nearby, hasViewport, routeSelection, origin, destination, picking) {
         val (here, distance) = nearby ?: return@LaunchedEffect
-        if (!preserveViewport && !userMoved && route == null && !hasBothEndpoints && picking == null && hasViewport) {
+        if (!preserveViewport && !userMoved && !hasRoute && !hasBothEndpoints && picking == null && hasViewport) {
             val ratio = max(1.0, viewSize.width.toDouble() / viewSize.height)
             camera = Camera(here, max(1500.0, distance * 3.5 * ratio))
             showingNearby = true
@@ -617,7 +626,14 @@ internal fun RouteMap(
         Canvas(
             Modifier.fillMaxSize()
                 .onSizeChanged { viewSize = it }
-                .semantics { contentDescription = "还车点地图，共 ${stations.active.size} 个站，点数字放大" }
+                .semantics {
+                    contentDescription = "还车点地图，共 ${stations.active.size} 个站，点数字放大"
+                    if (routeFocused) stateDescription = when {
+                        taxiPreview != null -> "地图路线 · ${taxiPreview.template.title}"
+                        (route?.fare ?: 0) > 0 -> "地图路线 · 轨道接驳 ${route?.fare} 元"
+                        else -> "地图路线 · 纯步骑"
+                    }
+                }
                 .pointerInput(Unit) {
                     // Observe contact lifetime without consuming the tap or the parent's unconsumed
                     // drags.
@@ -804,15 +820,9 @@ internal fun RouteMap(
                             val leg = line.leg
                             val displayPath =
                                 if (camera.widthMetres >= 18_000) line.regionalPath else line.path
-                            val walking =
-                                leg.mode == TravelMode.Walk || leg.mode == TravelMode.Transfer
-                            val baseColor =
-                                when {
-                                    walking -> TransferOrange
-                                    leg.mode == TravelMode.Rail ->
-                                        if (dark) Color(0xFF7B9DE6) else Color(0xFF4867AD)
-                                    else -> rideColor(leg.city)
-                                }
+                            val walking = leg.mode == RouteMode.Walk
+                            val estimated = leg.journeyLeg?.path?.straightLine == true
+                            val baseColor = leg.mode.color(dark)
                             val dimmedColor = routeLegStrokeColor(baseColor, focused = false, dark = dark)
                             val strokeColor = lerp(dimmedColor, baseColor, activeFactor)
                             val minAlpha = if (dark) 0.56f else 0.58f
@@ -822,7 +832,7 @@ internal fun RouteMap(
                                 translate(centre.x, centre.y)
                                 scale(scale, scale, Offset.Zero)
                             }) {
-                                if (isActiveOrOverview && (!walking && !leg.path.straightLine || focus == index)) {
+                                if (isActiveOrOverview && (!walking && !estimated || focus == index)) {
                                     drawPath(displayPath, haloColor, alpha = activeFactor, style = styles.outline)
                                 } else if (focus != null) {
                                     drawPath(
@@ -839,49 +849,58 @@ internal fun RouteMap(
                                     style =
                                         when {
                                             walking -> styles.walk
-                                            leg.path.straightLine -> styles.estimate
+                                            estimated -> styles.estimate
                                             !isActiveOrOverview -> styles.dimRide
                                             else -> styles.ride
                                         },
                                 )
                             }
-                            val prevLeg = lines.getOrNull(index - 1)?.leg
+                            val prevLeg = lines.getOrNull(index - 1)?.leg?.journeyLeg
+                            val rental = leg.journeyLeg
                             if (
-                                leg.mode == TravelMode.Ride &&
+                                leg.mode == RouteMode.Bike &&
                                     (prevLeg == null ||
                                         (prevLeg.mode != TravelMode.Ride &&
                                             prevLeg.mode != TravelMode.Transfer &&
                                             !prevLeg.renewAfter)) &&
                                     origin?.point?.let { it.distanceTo(leg.from.point) > 15.0 } != false
                             ) {
-                                drawPin(pinPaint, centre, rideColor(leg.city), "借", 10f, alpha)
+                                drawPin(pinPaint, centre, RouteMode.Bike.color(dark), "借", 10f, alpha)
                             }
-                            if (leg.renewAfter)
-                                drawPin(
-                                    pinPaint,
-                                    camera.offset(leg.to.point, size),
-                                    TransferOrange,
-                                    "借",
-                                    10f,
-                                    alpha,
-                                )
-                            if (leg.mode == TravelMode.Transfer)
-                                drawPin(pinPaint, centre, TransferOrange, "换", 10f, alpha)
+                            if (rental?.renewAfter == true)
+                                drawPin(pinPaint, camera.offset(leg.to.point, size), RouteMode.Bike.color(dark), "借", 10f, alpha)
+                            if (rental?.mode == TravelMode.Transfer)
+                                drawPin(pinPaint, centre, RouteMode.Walk.color(dark), "换", 10f, alpha)
+                        }
+                        val railTint = RouteMode.Rail.color(dark)
+                        for ((index, leg) in overviewLegs.withIndex()) {
+                            if (leg.mode != RouteMode.Rail) continue
+                            if (overviewLegs.getOrNull(index - 1)?.mode != RouteMode.Rail &&
+                                origin?.point?.distanceTo(leg.from.point)?.let { it > 15.0 } != false
+                            ) drawPin(pinPaint, camera.offset(leg.from.point, size), railTint, "乘", 9f)
+                            if (overviewLegs.getOrNull(index + 1)?.mode != RouteMode.Rail &&
+                                destination?.point?.distanceTo(leg.to.point)?.let { it > 15.0 } != false
+                            ) drawPin(pinPaint, camera.offset(leg.to.point, size), railTint, "出", 9f)
+                        }
+                        if (taxiPreview != null) {
+                            val returnDock = overviewLegs.lastOrNull { it.mode == RouteMode.Bike }?.to
+                            returnDock?.let {
+                                drawPin(pinPaint, camera.offset(it.point, size), RouteMode.Bike.color(dark), "还", 10f)
+                            }
+                            for (leg in overviewLegs) {
+                                if (leg.mode != RouteMode.Taxi) continue
+                                val tint = RouteMode.Taxi.color(dark)
+                                if (origin?.point?.distanceTo(leg.from.point)?.let { it > 15.0 } != false)
+                                    drawPin(pinPaint, camera.offset(leg.from.point, size), tint, "上", 10f)
+                                if (destination?.point?.distanceTo(leg.to.point)?.let { it > 15.0 } != false)
+                                    drawPin(pinPaint, camera.offset(leg.to.point, size), tint, "下", 10f)
+                            }
                         }
                     }
-                if (route != null || picking != null) {
-                    route
-                        ?.takeIf(::shouldShowReturnPin)
-                        ?.returnStation
-                        ?.let {
-                            drawPin(
-                                pinPaint,
-                                camera.offset(it.point, size),
-                                rideColor(it.city),
-                                "还",
-                                10f,
-                            )
-                        }
+                if (taxiPreview == null) {
+                    route?.takeIf(::shouldShowReturnPin)?.returnStation?.let {
+                        drawPin(pinPaint, camera.offset(it.point, size), RouteMode.Bike.color(dark), "还", 10f)
+                    }
                 }
                 location?.let {
                     val at = camera.offset(it, size)
@@ -946,7 +965,7 @@ internal fun RouteMap(
                 Text(
                     when {
                         picking != null -> "点地图选择$picking"
-                        !showAllStations -> if (route != null) "聚焦路线 · 显示站点" else "已选起终点 · 显示站点"
+                        !showAllStations -> if (hasRoute) "聚焦路线 · 显示站点" else "已选起终点 · 显示站点"
                         showingNearby -> "当前位置附近的还车点"
                         else -> "还车点 · ${stations.active.size}"
                     },
@@ -1003,18 +1022,37 @@ internal fun RouteMap(
                 HomePerformance.event("地图全览")
                 camera = Camera.fit(stations.bounds, viewSize)
             }
-            if (route != null)
+            if (hasRoute)
                 MapButton("线", "显示整条路线") {
                     showStationsOverride = false
                     animateCameraTo(routeCamera)
                 }
         }
-        Text(
-            "© OpenStreetMap contributors",
-            modifier = Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 7.dp),
-            style = MaterialTheme.typography.labelSmall,
-            color = if (dark) Color(0xFFD3DED5) else Color(0xFF506159),
-        )
+        Row(
+            modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth()
+                .padding(start = 12.dp, end = 54.dp, bottom = 7.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            Text(
+                "© OpenStreetMap contributors",
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (dark) Color(0xFFD3DED5) else Color(0xFF506159),
+            )
+            if (taxiPreview != null && picking == null) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = .92f),
+                ) {
+                    Text(
+                        "打车段示意",
+                        Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        color = RouteMode.Taxi.color(dark),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1029,14 +1067,14 @@ private fun MapButton(symbol: String, label: String, pressed: () -> Unit) {
     }
 }
 
-private class ProjectedLeg(val leg: JourneyLeg) {
+private class ProjectedLeg(val leg: VisualLeg) {
     val path = project(1)
     val regionalPath =
-        if (leg.path.points.size <= 128) path else project((leg.path.points.size + 126) / 127)
+        if (leg.points.size <= 128) path else project((leg.points.size + 126) / 127)
 
     private fun project(stride: Int) =
         Path().apply {
-            val points = leg.path.points
+            val points = leg.points.ifEmpty { listOf(leg.from.point, leg.to.point) }
             fun x(p: GeoPoint) = ((p.lon - leg.from.point.lon) * METRES_PER_LON).toFloat()
             fun y(p: GeoPoint) = ((leg.from.point.lat - p.lat) * METRES_PER_LAT).toFloat()
             if (points.isNotEmpty()) {

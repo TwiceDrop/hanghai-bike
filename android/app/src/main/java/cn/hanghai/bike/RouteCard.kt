@@ -1,14 +1,11 @@
 package cn.hanghai.bike
 
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,10 +14,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -33,9 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -53,8 +46,9 @@ internal data class RelayProgress(
     val completedLegs: Set<Int> = emptySet(),
 ) {
     fun followingRentalLegs(legs: List<JourneyLeg>, currentLeg: Int): List<Int> =
-        (currentLeg + 1 until legs.size)
-            .filter { it !in completedLegs && legs[it].mode == TravelMode.Ride }
+        (currentLeg + 1 until legs.size).filter {
+            it !in completedLegs && legs[it].mode == TravelMode.Ride
+        }
 
     fun complete(index: Int, count: Int): RelayProgress {
         if (index !in 0 until count) return this
@@ -79,7 +73,8 @@ internal data class RentalRelay(
     fun followingTargets(legs: List<JourneyLeg>) = followingLegs.map { legs[it].to.name }
 
     fun afterReset(legs: List<JourneyLeg>, timer: RideTimerSnapshot): RentalRelay? {
-        val previous = legs.getOrNull(currentLeg)?.takeIf { it.mode == TravelMode.Ride } ?: return null
+        val previous =
+            legs.getOrNull(currentLeg)?.takeIf { it.mode == TravelMode.Ride } ?: return null
         if (followingLegs.any { it <= currentLeg || legs.getOrNull(it)?.mode != TravelMode.Ride })
             return null
         if (timer.startedElapsedMs == startedElapsedMs)
@@ -155,7 +150,8 @@ internal fun syncRentalRelay(
     val current = tracked.relay.afterReset(legs, running) ?: return RentalSyncResult.Cleared
     val returned = tracked.relay.returnedBefore(current)
     val progressed = relayForOwner.completeReturned(returned, legs.size)
-    val updated = current.copy(followingLegs = progressed.followingRentalLegs(legs, current.currentLeg))
+    val updated =
+        current.copy(followingLegs = progressed.followingRentalLegs(legs, current.currentLeg))
     return RentalSyncResult.Active(
         bound = tracked.copy(relay = updated),
         returnedLegs = returned,
@@ -188,9 +184,7 @@ internal fun decodeRelayMap(encoded: List<Any>): Map<String, RelayProgress> {
             if (doneCount !in 0..(encoded.size - pos)) return emptyMap()
             val done =
                 buildSet(doneCount) {
-                    repeat(doneCount) {
-                        add(encoded[pos++] as? Int ?: return emptyMap())
-                    }
+                    repeat(doneCount) { add(encoded[pos++] as? Int ?: return emptyMap()) }
                 }
             put(routeKey, RelayProgress(active.takeIf { it >= 0 }, done))
         }
@@ -254,11 +248,23 @@ internal fun RouteCard(
     onCompleteLeg: (Int) -> Unit = {},
     onStartTimer: (String?) -> Unit = {},
     onRestartRelay: () -> Unit = {},
-) = RouteCard(
-    plan, openNavigation, avoidedCount, transferIds, onAvoidStation, onClearAvoided,
-    activeLeg, completedLegs, timerActive, onSelectLeg, onCompleteLeg, onStartTimer, onRestartRelay,
-    catalogById = mapOf(plan.returnStation.id to plan.returnStation),
-)
+) =
+    RouteCard(
+        plan,
+        openNavigation,
+        avoidedCount,
+        transferIds,
+        onAvoidStation,
+        onClearAvoided,
+        activeLeg,
+        completedLegs,
+        timerActive,
+        onSelectLeg,
+        onCompleteLeg,
+        onStartTimer,
+        onRestartRelay,
+        catalogById = mapOf(plan.returnStation.id to plan.returnStation),
+    )
 
 @Composable
 internal fun RouteCard(
@@ -284,20 +290,22 @@ internal fun RouteCard(
     val focusIndex = relayFocus(plan.legs.size, activeLeg, completedLegs)
     val hasRide = remember(plan) { plan.legs.any { it.mode == TravelMode.Ride } }
     val rideMetres =
-        remember(plan) { plan.legs.sumOf { if (it.mode == TravelMode.Ride) it.path.metres else 0.0 } }
+        remember(plan) {
+            plan.legs.sumOf { if (it.mode == TravelMode.Ride) it.path.metres else 0.0 }
+        }
     val stats =
         remember(plan, hasRide, rideMetres) {
             buildList {
-                add("步行 ${formatDistance(plan.walkMetres)}")
-                if (hasRide) add("骑行 ${formatDistance(rideMetres)}")
-                if (plan.fare > 0) add("轨道 ${plan.legs.sumOf { it.train?.stops ?: 0 }} 站")
-            }.joinToString(" · ")
+                    add("步行 ${formatDistance(plan.walkMetres)}")
+                    if (hasRide) add("骑行 ${formatDistance(rideMetres)}")
+                    if (plan.fare > 0) add("轨道 ${plan.legs.sumOf { it.train?.stops ?: 0 }} 站")
+                }
+                .joinToString(" · ")
         }
     val summaryAccent =
         when {
-            plan.fare > 0 -> if (dark) Color(0xFF9CB8F5) else Color(0xFF4867AD)
-            plan.legs.any { it.mode == TravelMode.Transfer } ->
-                if (dark) Color(0xFFE7A976) else TransferOrange
+            plan.fare > 0 -> RouteMode.Rail.color(dark)
+            plan.legs.any { it.mode == TravelMode.Transfer } -> RouteMode.Walk.color(dark)
             hasRide -> legAccentColor(plan.legs.first { it.mode == TravelMode.Ride }, dark)
             else -> colors.primary
         }
@@ -364,15 +372,30 @@ internal fun RouteCard(
             }
 
             if (plan.legs.isNotEmpty()) {
-                Text(stats, Modifier.horizontalScroll(rememberScrollState()),
-                    maxLines = 1, style = tabularStyle(MaterialTheme.typography.bodySmall), color = colors.onSurfaceVariant)
+                Text(
+                    stats,
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    maxLines = 1,
+                    style = tabularStyle(MaterialTheme.typography.bodySmall),
+                    color = colors.onSurfaceVariant,
+                )
             }
             if (hasRide) {
                 Spacer(Modifier.height(8.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-                    Text("还车点 · ${plan.returnStation.displayName}", style = tabularStyle(MaterialTheme.typography.titleSmall))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "还车点 · ${plan.returnStation.displayName}",
+                        style = tabularStyle(MaterialTheme.typography.titleSmall),
+                    )
                     plan.returnStation.number?.takeIf(String::isNotBlank)?.let { code ->
-                        StationBadge(code, summaryAccent, onClick = { copyStationCode(context, code) })
+                        StationBadge(
+                            code,
+                            summaryAccent,
+                            onClick = { copyStationCode(context, code) },
+                        )
                     }
                 }
             }
@@ -383,13 +406,7 @@ internal fun RouteCard(
 
             if (plan.legs.isNotEmpty()) {
                 Spacer(Modifier.height(14.dp))
-                HorizontalTransitProgress(
-                    plan = plan,
-                    focusIndex = focusIndex,
-                    completedLegs = completedLegs,
-                    dark = dark,
-                    onSelectLeg = onSelectLeg,
-                )
+                RouteTimeBar(remember(plan) { plan.visualLegs() }, plan.minutes, plan.minutes, dark)
                 Spacer(Modifier.height(12.dp))
                 // Outgoing leg indices are only valid within their own itinerary.
                 key(plan) {
@@ -446,11 +463,9 @@ internal fun RouteCard(
                 ) {
                     Column(Modifier.fillMaxWidth()) {
                         for ((index, leg) in plan.legs.withIndex()) {
-                            if (index > 0) {
-                                HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.45f))
-                            }
                             RouteLegTimelineRow(
                                 leg = leg,
+                                incoming = plan.legs.getOrNull(index - 1)?.mode?.routeMode,
                                 stage = legStage(index, focusIndex, completedLegs),
                                 highlighted = index == activeLeg,
                                 pace = plan.rentalTiming.pace,
@@ -465,6 +480,18 @@ internal fun RouteCard(
                                 },
                             )
                         }
+                        RouteTimelineEnd(
+                            plan.destination.name,
+                            plan.legs.last().mode.routeMode,
+                            dark,
+                            completed =
+                                stopStage(
+                                    plan.legs.size,
+                                    focusIndex,
+                                    completedLegs,
+                                    plan.legs.size,
+                                ) == LegStage.Completed,
+                        )
                     }
                 }
             }
@@ -475,6 +502,7 @@ internal fun RouteCard(
 @Composable
 private fun RouteLegTimelineRow(
     leg: JourneyLeg,
+    incoming: RouteMode?,
     stage: LegStage,
     highlighted: Boolean,
     pace: RidePace,
@@ -485,67 +513,51 @@ private fun RouteLegTimelineRow(
 ) {
     val colors = MaterialTheme.colorScheme
     val accent = legAccentColor(leg, dark)
-    val rowBg = if (highlighted) accent.copy(alpha = if (dark) 0.14f else 0.08f) else Color.Transparent
+    val rowBg =
+        if (highlighted) accent.copy(alpha = if (dark) 0.14f else 0.08f) else Color.Transparent
     val contentAlpha = if (stage == LegStage.Completed && !highlighted) 0.62f else 1f
-    Row(
+    Column(
         modifier =
             Modifier.fillMaxWidth()
                 .background(rowBg)
                 .clickable(onClick = onToggleHighlight)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                .routeAxis(
+                    leg.mode.routeMode,
+                    incoming,
+                    dark,
+                    colors.surfaceContainerLow,
+                    highlighted,
+                )
+                .padding(start = 28.dp, end = 12.dp, top = 10.dp, bottom = 10.dp)
+                .alpha(contentAlpha),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Canvas(modifier = Modifier.size(18.dp)) {
-            val center = Offset(size.width / 2f, size.height / 2f)
-            when (stage) {
-                LegStage.Completed -> {
-                    drawCircle(
-                        color = (if (dark) Color(0xFF7FD1B2) else HangzhouGreen).copy(alpha = 0.85f),
-                        radius = 7.5.dp.toPx(),
-                        center = center,
-                    )
-                    drawCheckMark(center, 4.dp.toPx(), colors.surface, 1.6.dp)
-                }
-                LegStage.Current -> {
-                    drawCircle(accent.copy(alpha = 0.2f), 8.5.dp.toPx(), center)
-                    drawCircle(accent, 4.5.dp.toPx(), center)
-                }
-                LegStage.Upcoming -> {
-                    drawCircle(
-                        color = accent.copy(alpha = 0.7f),
-                        radius = 5.5.dp.toPx(),
-                        center = center,
-                        style = Stroke(width = 1.6.dp.toPx()),
-                    )
-                }
-            }
-        }
-        Column(
-            modifier = Modifier.weight(1f).alpha(contentAlpha),
+        Text(
+            text = if (stage == LegStage.Completed) "✓ ${leg.title()}" else leg.title(),
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
+        )
+        val distance = formatDistance(leg.path.metres)
+        val distanceLabel = if (leg.path.straightLine) "直线 $distance" else distance
+        val train = leg.train
+        Text(
+            text =
+                if (train != null)
+                    "${leg.from.name} → ${leg.to.name} · 往${train.direction} · ${train.stops}站"
+                else if (leg.mode == TravelMode.Ride)
+                    "借车 · ${leg.from.name}\n还车 · ${leg.to.name} · $distanceLabel"
+                else "${leg.from.name} → ${leg.to.name} · $distanceLabel",
+            style = tabularStyle(MaterialTheme.typography.bodySmall),
+            color = colors.onSurfaceVariant,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            Text(
-                text = leg.title(),
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
-            )
-            val distance = formatDistance(leg.path.metres)
-            val distanceLabel = if (leg.path.straightLine) "直线 $distance" else distance
-            val train = leg.train
-            Text(
-                text =
-                    if (train != null)
-                        "${leg.from.name} → ${leg.to.name} · 往${train.direction} · ${train.stops}站"
-                    else "${leg.from.name} → ${leg.to.name} · $distanceLabel",
-                style = tabularStyle(MaterialTheme.typography.bodySmall),
-                color = colors.onSurfaceVariant,
-            )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                StationBadge("${ceil(leg.estimatedMinutes(pace)).toInt()}分", accent)
-                if (leg.renewAfter || leg.mode == TravelMode.Transfer) StationBadge("需换借", accent)
-                if (leg.mode == TravelMode.Ride && leg.path.needsRenewal(timing)) StationBadge("超上限", colors.error)
-            }
+            StationBadge("${ceil(leg.estimatedMinutes(pace)).toInt()}分", accent)
+            if (leg.renewAfter || leg.mode == TravelMode.Transfer) StationBadge("需换借", accent)
+            if (leg.mode == TravelMode.Ride && leg.path.needsRenewal(timing))
+                StationBadge("超上限", colors.error)
         }
         leg.mode.amapMode?.let { mode ->
             OutlinedButton(
@@ -553,10 +565,7 @@ private fun RouteLegTimelineRow(
                 shape = RoundedCornerShape(10.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
             ) {
-                Text(
-                    text = "打开高德${mode.label}",
-                    style = MaterialTheme.typography.labelMedium,
-                )
+                Text(text = "打开高德${mode.label}", style = MaterialTheme.typography.labelMedium)
             }
         }
     }
