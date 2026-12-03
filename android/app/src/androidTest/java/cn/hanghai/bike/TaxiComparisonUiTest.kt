@@ -87,6 +87,11 @@ class TaxiComparisonUiTest {
                 }
             }
         }
+        ui.waitUntil(120_000) {
+            ui.onAllNodesWithText("查看比价")
+                .fetchSemanticsNodes(atLeastOneRootRequired = false)
+                .isNotEmpty()
+        }
         ui.onNodeWithText("查看比价").performClick()
         ui.waitUntil(120_000) {
             results.taxiOptions?.any { it.template == TaxiTemplate.RideFirst } == true
