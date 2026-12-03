@@ -29,6 +29,19 @@ class TaxiIntegrationTest {
             setOf(TaxiTemplate.Direct, TaxiTemplate.RideFirst, TaxiTemplate.RideLast),
             candidates.map { it.template }.toSet(),
         )
+        val direct = candidates.single { it.template == TaxiTemplate.Direct }
+        assertTrue(
+            "Separate motor routes: ${direct.roads.map { it.drive.title }}",
+            direct.roads.size in 2..3,
+        )
+        for (option in candidates) {
+            for (road in option.roads) {
+                val traced = road.drive.points.zipWithNext().sumOf { (a, b) -> a.distanceTo(b) }
+                assertTrue(road.drive.points.size > 2)
+                assertEquals(traced, road.quote.metres.toDouble(), 1.0)
+                assertEquals(FareBasis.Local, road.quote.basis)
+            }
+        }
         for (option in candidates.filter { it.connection != null }) {
             val leg = requireNotNull(option.connection)
             assertFalse(leg.path.straightLine)
@@ -54,12 +67,38 @@ class TaxiIntegrationTest {
         assertTrue(parseMapPlace(origin)!!.point.distanceTo(a.point) < .3)
         assertTrue(taxiAddresses(segment).contains(origin))
         assertTrue(taxiAddresses(segment).contains("下车：终点"))
+        fun line(vararg points: GeoPoint) =
+            points.joinToString(";") { point -> point.forAmap().let { "${it.lon},${it.lat}" } }
+        val direct = line(a.point, b.point)
+        val corner = a.point.copy(lat = 30.265)
+        val firstStep = line(a.point, corner)
+        val secondStep = line(corner, b.point)
         val raw =
-            """{"status":"1","route":{"taxi_cost":"24.68","paths":[{"distance":"5467","duration":"680"}]}}"""
-        assertEquals(DriveEstimate(5467, 680, 2468), parseDriving(raw))
-        assertEquals(DriveEstimate(5467, 680, null), parseDriving(raw.replace("\"24.68\"", "[]")))
+            """{"status":"1","route":{"taxi_cost":"24.68","paths":[
+            {"distance":"3900","duration":"680","steps":[{"polyline":"$direct"}]},
+            {"distance":"5567","duration":"850","steps":[{"polyline":"$firstStep"},{"polyline":"$secondStep"}]},
+            {"distance":"3900","duration":"680","steps":[{"polyline":"$direct"}]},
+            {"distance":"6000","duration":"880","steps":[{"polyline":"$firstStep"},{"polyline":"x,30.22"}]}
+        ]}}"""
+        val parsed = parseDriving(raw)
+        assertEquals("5", android.net.Uri.parse(url.toExternalForm()).getQueryParameter("strategy"))
+        assertEquals(2, parsed.size)
+        assertEquals(2468, parsed[0].taxiCents)
+        assertEquals(3900, parsed[0].metres)
+        assertEquals(850, parsed[1].seconds)
+        assertEquals(5567, parsed[1].metres)
+        assertNull(parsed[1].taxiCents)
+        assertEquals(3, parsed[1].points.size)
+        assertTrue(parsed[1].points[1].distanceTo(corner) < 1.0)
         val local =
-            MixedOption(TaxiTemplate.Direct, null, segment, TaxiTariff().quote(segment, now))
+            MixedOption(
+                TaxiTemplate.Direct,
+                null,
+                segment,
+                listOf(
+                    TaxiTariff().road(parsed.first().copy(taxiCents = null, offline = true), now)
+                ),
+            )
         for (bad in
             listOf(
                 "not JSON",
@@ -80,8 +119,7 @@ class TaxiIntegrationTest {
         val v1 = HomePlanResults(current) { live }
         val segment =
             TaxiSegment(Place(GeoPoint(120.1, 30.2), "上"), Place(GeoPoint(120.2, 30.2), "下"))
-        val option =
-            MixedOption(TaxiTemplate.Direct, null, segment, TaxiTariff().quote(segment, now))
+        val option = MixedOption(TaxiTemplate.Direct, null, segment)
         val delayed = CompletableDeferred<Unit>()
         val retired =
             launch(start = CoroutineStart.UNDISPATCHED) {

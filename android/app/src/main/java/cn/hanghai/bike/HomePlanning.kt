@@ -12,6 +12,7 @@ internal class BikeData(private val app: Context, val stations: StationRepositor
     val map by lazy { CityMap.open(app) }
     val roads by lazy { RoadNetwork.load(app) }
     val walks by lazy { WalkNetwork.load(app) }
+    val driving by lazy { DrivingNetwork.load(app) }
     val railway by lazy { RailNetwork(app.assets) }
 
     private var latest: HomeStationData? = null
@@ -26,8 +27,13 @@ internal class HomeStationData(private val data: BikeData, val snapshot: Station
     private val bikes by lazy { Planner(snapshot.catalog, data.roads) }
     val planner by lazy { JourneyPlanner(snapshot.catalog, bikes, data.walks) }
     val mixedPlanner by lazy {
-        MixedTaxiPlanner(bikes.outdoorStations, planner::plan, map::taxiStreetPoints,
-            { from, to -> data.walks.path(from, to, 600.0) })
+        MixedTaxiPlanner(
+            bikes.outdoorStations,
+            planner::plan,
+            { point -> data.driving.meetingPoints(point) },
+            { from, to -> data.walks.path(from, to, 600.0) },
+            { from, to -> data.driving.routes(from, to) },
+        )
     }
 }
 

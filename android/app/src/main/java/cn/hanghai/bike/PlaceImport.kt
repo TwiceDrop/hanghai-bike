@@ -80,7 +80,7 @@ internal fun GeoPoint.forAmap(): GeoPoint {
     return GeoPoint(lon + offset.lon, lat + offset.lat)
 }
 
-private fun GeoPoint.wgsFromAmap(): GeoPoint {
+internal fun GeoPoint.wgsFromAmap(): GeoPoint {
     var guess = this
     repeat(4) {
         val offset = amapOffset(guess)

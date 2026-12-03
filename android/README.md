@@ -60,7 +60,7 @@ CSV 每秒汇总首页窗口已绘制的帧。先找到「手动标记卡顿」�
 
 站点来源为 [杭州市公共数据平台](https://data.hangzhou.gov.cn/dop/tpl/dataOpen/dataDetail.html?source_id=84327&source_type=DATA&source_type_str=A) 与 [浙江数据开放平台海宁目录](https://data.zjzwfw.gov.cn/dopServer/#/dataCatalogDetail?id=lrT40gzBxnRPYbUfRAa90g%3D%3D)。
 
-地图与路网使用 [Geofabrik 2026-11-01 浙江切片](https://download.geofabrik.de/asia/china/zhejiang/zhejiang-261101.osm.pbf)。数据 © OpenStreetMap contributors，按 [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) 提供。派生数据库位于 `app/src/main/assets/`，包括 `cities.sqlite.gz`、`network.bin.gz` 和 `streets.walkmap.gz`，按同一 ODbL 许可提供。[OpenStreetMap 版权](https://www.openstreetmap.org/copyright)
+地图与路网使用 [Geofabrik 2026-11-01 浙江切片](https://download.geofabrik.de/asia/china/zhejiang/zhejiang-261101.osm.pbf)。数据 © OpenStreetMap contributors，按 [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) 提供。派生数据库位于 `app/src/main/assets/`，包括 `cities.sqlite.gz`、`network.bin.gz`、`streets.walkmap.gz` 和 `streets.drivegraph.gz`，按同一 ODbL 许可提供。[OpenStreetMap 版权](https://www.openstreetmap.org/copyright)
 
 ## 本地回归测试
 
@@ -97,6 +97,7 @@ v0.2.0 起使用同一张 APK 签名证书。证书 SHA-256 为 `F9:AA:F8:58:8B:
 assets=app/src/main/assets
 python tools/build_offline_data.py --catalog "$CATALOG" --osm "$PBF" --out "$assets"
 python tools/build_walking_data.py "$PBF" "$assets/streets.walkmap.gz"
+python tools/build_driving_data.py "$PBF" "$assets/streets.drivegraph.gz"
 python tools/build_city_map.py "$PBF" "$assets/stations.json" "$assets/cities.sqlite.gz"
 python tools/build_overview.py "$assets/cities.sqlite.gz" app/src/main/res/drawable-nodpi
 python tools/build_rail.py "$PBF" "$assets/rail.json"
@@ -104,7 +105,7 @@ python tools/build_rail.py "$PBF" "$assets/rail.json"
 
 ## 骑行与打车比价
 
-规划后在「骑行与打车对比」查看纯步骑、轨道接驳、直接打车、先骑后打和先打后骑。每张卡先显示时间和费用，以灰、绿、蓝、橙色条区分步行、骑行、轨道和打车。点卡片后地图聚焦所选路线，底部可横滑或点圆点换方案。「详情与步骤」展开时间轴。「全部方案」回到竖排总览，齿轮可调阈值或进入「票价明细」。地图橙线连接上下车点，用于示意。「去高德打车」会复制上下车地点并打开高德，供用户确认车程与订单价格。
+规划后在「骑行与打车对比」查看纯步骑、轨道接驳、直接打车、先骑后打和先打后骑。每张卡先显示时间和费用，以灰、绿、蓝、橙色条区分步行、骑行、轨道和打车。点卡片后地图聚焦所选路线，底部可横滑或点圆点换方案。时间轴随选中的卡片直接展开，滑动卡片时和地图同步切换。「全部方案」回到竖排总览，齿轮可调阈值或进入「票价明细」。地图橙线沿可驾车道路绘制。在打车步骤里切换可用备选路段，卡片和地图会同步更新。虚线表示起终点无法接入同一条可行驶路线，此时不提供估价。「去高德打车」会复制上下车地点并打开高德，供用户确认车程与订单价格。
 
 默认单段骑行不超过 1 公里时保留步骑。无可用路线、路网中断或启用「尽量少骑」时也比较打车。超过 1 公里开始比价，超过 5 公里时把混合方案的骑行部分限制在愿骑范围，仍保留完整骑行作为基线。两个阈值可在「骑行偏好 → 打车规划偏好」中调整。候选使用当前站点版本、个人骑速、路线风格和避开站点，筛掉无法经步行路网连接的换乘点。显示的路边会合点需要现场确认是否允许停车。
 
@@ -113,3 +114,9 @@ python tools/build_rail.py "$PBF" "$assets/rail.json"
 在打车偏好中填写个人高德 Web 服务 Key 后，打开比价会将最多五组候选上下车点从 WGS84 转为 GCJ-02，并通过 HTTPS 调用 v3 驾车路径规划。最多同时请求两组，同一对地点缓存五分钟。「刷新估价」可在还车前重新询价。若高德返回 `taxi_cost`，显示该参考值的 90%–115%；仅有驾车里程和耗时时套用本地费率。超时、无效响应或未配置 Key 时使用离线估算。Key 仅保存在应用私有设置中，清空并保存即可关闭联网估价。[高德驾车路径规划文档](https://lbs.amap.com/api/webservice/guide/api/direction)
 
 省钱按费用中点排序，省时按门到门耗时排序。省力均衡的广义成本为「费用中点（分）+ 总分钟 × 60 + 骑行米数 × 0.18 + 步行米数 × 0.35」。两组参考区间重叠达到较窄区间的一半时标记「价格接近」。
+
+### 打车道路与估价范围
+
+离线机动车路网来自同一份 Zhejiang OSM 切片，包含机动车道路及高架、快速路和匝道。构建时保留单行和已标注的节点转向限制，避开已标注的限制通行和机动车障碍。未建模的临时管制、复杂跨道路转向限制和路况以导航 App 为准。离线按本地道路里程、道路速度估算和杭州费率计算每条路线。优先展示最快路线，并在找到明显不同的可达道路时补充较短或绕行路线。
+
+配置高德 Web Key 后，驾车接口使用多策略模式。使用返回的道路几何与该条路线的驾车时间和距离。接口只有整程参考价时，把它用于主路线，其余路线以各自的道路数据按本地费率计价。网络或解析失败时使用离线路线。

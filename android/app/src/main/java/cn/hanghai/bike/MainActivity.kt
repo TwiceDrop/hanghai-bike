@@ -70,6 +70,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -424,9 +425,19 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
     var routeFocus by remember(results, taxiPreferences.policy, taxiPreferences.verifiedOnly) {
         mutableStateOf<RouteFocus?>(null)
     }
+    val roadChoices = remember(results, taxiPreferences.policy) {
+        mutableStateMapOf<MixedOptionKey, String>()
+    }
     val taxiOptions = results.taxiOptions.orEmpty()
-    val options = remember(plansSnapshot, taxiOptions, taxiPreferences.order, taxiPreferences.verifiedOnly) {
-        routeOptions(plansSnapshot.values, taxiOptions, taxiPreferences)
+    val options by remember(plansSnapshot, taxiOptions, taxiPreferences) {
+        derivedStateOf {
+            val displayed = taxiOptions.map { option ->
+                val chosen = roadChoices[option.visualKey()]
+                val index = option.roads.indexOfFirst { it.drive.title == chosen }
+                if (index > 0) option.copy(roadIndex = index) else option
+            }
+            routeOptions(plansSnapshot.values, displayed, taxiPreferences)
+        }
     }
     val focusedOption = options.firstOrNull { it.visualKey() == routeFocus?.selected }
     val focus = routeFocus?.takeIf { requested && !fareTableMode && focusedOption != null }
@@ -435,9 +446,6 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
     fun clearRouteFocus() {
         if (routeFocus != null) cameraRequest++
         routeFocus = null
-    }
-    fun toggleRouteDetails() {
-        routeFocus = routeFocus?.let { it.copy(details = !it.details) }
     }
     fun openFareTable() {
         clearRouteFocus()
@@ -822,7 +830,7 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
         if (browseActive) focusScroll.scrollTo(0)
     }
     BackHandler(enabled = browseActive && !editingTaxi && !editingTiming && choosing == null && !importingTrip) {
-        if (focus?.details == true) toggleRouteDetails() else clearRouteFocus()
+        clearRouteFocus()
     }
 
     BoxWithConstraints(
@@ -892,6 +900,7 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
                     destination = destination,
                     plan = plan,
                     taxiPreview = taxiPreview?.visualKey(),
+                    taxiRoad = taxiPreview?.road?.drive,
                     previewLegs = previewLegs,
                     onMapPick = onMapPick,
                     onMapStation = onMapStation,
@@ -902,7 +911,7 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
                     picking = picking,
                     location = location,
                     avoided = avoided,
-                    highlightedLeg = relay.activeLeg.takeIf { !browseActive || focus?.details == true },
+                    highlightedLeg = relay.activeLeg,
                     routeFocused = browseActive,
                     mapResizing = mapResizing,
                     onCancelPicking = ::cancelPicking,
@@ -923,6 +932,7 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
                         destination = destination,
                         plan = plan,
                         taxiPreview = taxiPreview?.visualKey(),
+                        taxiRoad = taxiPreview?.road?.drive,
                         previewLegs = previewLegs,
                         onMapPick = onMapPick,
                         onMapStation = onMapStation,
@@ -933,7 +943,7 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
                         picking = picking,
                         location = location,
                         avoided = avoided,
-                        highlightedLeg = relay.activeLeg.takeIf { !browseActive || focus?.details == true },
+                        highlightedLeg = relay.activeLeg,
                         routeFocused = browseActive,
                         mapResizing = mapResizing,
                         onCancelPicking = ::cancelPicking,
@@ -1058,7 +1068,10 @@ private fun BikeHome(data: BikeData, updates: StationUpdateClient, session: Home
                         focus = focus,
                         onSelect = ::focusOption,
                         onPage = { if (routeFocus != null) focusOption(it) },
-                        onDetails = ::toggleRouteDetails,
+                        onRoad = { option, road ->
+                            val key = option.visualKey()
+                            if (routeFocus?.selected == key) roadChoices[key] = road.drive.title
+                        },
                         onOverview = ::clearRouteFocus,
                         navigate = ::openNavigation,
                         journeyDetails = journeyDetails,
@@ -1313,6 +1326,7 @@ private fun TripMapSection(
     destination: Place?,
     plan: Journey?,
     taxiPreview: MixedOptionKey?,
+    taxiRoad: DriveEstimate?,
     previewLegs: List<VisualLeg>?,
     onMapPick: (GeoPoint) -> Unit,
     onMapStation: (Station) -> Unit,
@@ -1346,6 +1360,7 @@ private fun TripMapSection(
         onReportMissing = onReportMissing,
         reportPoint = reportPoint,
         taxiPreview = taxiPreview,
+        taxiRoad = taxiRoad,
         previewLegs = previewLegs,
         routeFocused = routeFocused,
         mapResizing = mapResizing,

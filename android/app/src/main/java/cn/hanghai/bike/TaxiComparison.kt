@@ -36,7 +36,7 @@ internal fun TaxiComparison(
     focus: RouteFocus?,
     onSelect: (MixedOption) -> Unit,
     onPage: (MixedOption) -> Unit,
-    onDetails: () -> Unit,
+    onRoad: (MixedOption, TaxiRoad) -> Unit,
     onOverview: () -> Unit,
     navigate: (JourneyLeg) -> Unit,
     journeyDetails: @Composable () -> Unit,
@@ -60,21 +60,10 @@ internal fun TaxiComparison(
         problem = false
         val now = ZonedDateTime.now(ZoneId.of("Asia/Shanghai"))
         try {
-            val gap = start.point.distanceTo(end.point)
-            if (local == null) {
-                // Long trips can compare a direct car while the offline bike/rail graphs are still
-                // loading.
-                val showDirect =
-                    offerTaxi(base, gap, preferences.policy) &&
-                        (ready ||
-                            gap > preferences.policy.longMetres ||
-                            preferences.policy.lessCycling)
-                val provisional =
-                    if (showDirect) listOf(directTaxi(start, end, now)) else emptyList()
-                if (!results.publishTaxi(provisional)) return@LaunchedEffect
-            }
             if (!ready) return@LaunchedEffect
             val cached = local
+            if (cached == null && results.taxiOptions != null && !results.publishTaxi(emptyList()))
+                return@LaunchedEffect
             val options =
                 if (cached == null)
                     runInterruptible(Dispatchers.Default) {
@@ -90,9 +79,10 @@ internal fun TaxiComparison(
                     }
                 else
                     cached.map { option ->
-                        option.copy(quote = option.taxi?.let { TaxiTariff().quote(it, now) })
+                        option.copy(roads = option.roads.map { TaxiTariff().road(it.drive, now) })
                     }
-            if (!results.publishTaxi(options)) return@LaunchedEffect
+            if ((cached == null || results.taxiOptions == null) && !results.publishTaxi(options))
+                return@LaunchedEffect
             local = options
             val bypassCache = lastRefresh != refresh
             lastRefresh = refresh
@@ -127,7 +117,7 @@ internal fun TaxiComparison(
         focus = focus,
         onSelect = onSelect,
         onPage = onPage,
-        onDetails = onDetails,
+        onRoad = onRoad,
         onOverview = onOverview,
         navigate = navigate,
         journeyDetails = journeyDetails,

@@ -77,10 +77,7 @@ class TaxiComparisonUiTest {
                                 focus.value,
                                 ::select,
                                 ::select,
-                                {
-                                    focus.value =
-                                        focus.value?.let { it.copy(details = !it.details) }
-                                },
+                                { _, _ -> },
                                 { focus.value = null },
                                 {},
                                 {},
@@ -100,11 +97,9 @@ class TaxiComparisonUiTest {
         ui.onNodeWithText("去高德打车").assertDoesNotExist()
         ui.onNodeWithContentDescription("直接打车 ·", substring = true).performScrollTo().performClick()
         assertEquals(TaxiTemplate.Direct, focus.value?.selected?.template)
-        ui.onNodeWithText("详情与步骤").performScrollTo().performClick()
+        ui.onNodeWithTag("focused-route-steps").assertExists()
         ui.onNodeWithText("去高德打车").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("刷新估价").performScrollTo().performClick()
-        ui.onNodeWithText("收起详情").performScrollTo().performClick()
-        ui.onNodeWithText("去高德打车").assertDoesNotExist()
         ui.onNodeWithText("全部方案").performScrollTo().performClick()
         ui.onNodeWithText("收起比价").performScrollTo().performClick()
         ui.onNodeWithText("查看比价").assertExists()
@@ -137,7 +132,10 @@ class TaxiComparisonUiTest {
             )
         routeMap.assert(directMap)
         pager.performScrollTo().assertIsDisplayed()
-        val note = ui.onNodeWithText("打车段示意").getUnclippedBoundsInRoot()
+        val primaryRoad = "打车道路 · 最快"
+        val roadNote = ui.onNodeWithText("打车道路 ·", substring = true)
+        ui.onNodeWithText(primaryRoad).assertExists()
+        val note = roadNote.getUnclippedBoundsInRoot()
         val controls = ui.onNodeWithContentDescription("显示整条路线").getUnclippedBoundsInRoot()
         assertTrue(note.right < controls.left)
         capture("pager")
@@ -176,6 +174,8 @@ class TaxiComparisonUiTest {
         swipePage(right = page > 1)
         awaitPage(neighbour)
         routeMap.assert(!directMap)
+        ui.onNodeWithText("直接打车 · 行程步骤").assertDoesNotExist()
+        ui.onNodeWithTag("focused-route-steps").assertExists()
 
         // The reciprocal swipe returns to the same candidate and its orange route preview.
         swipePage(right = page <= 1)
@@ -187,13 +187,40 @@ class TaxiComparisonUiTest {
         dot(page).performScrollTo().performClick()
         routeMap.assert(directMap)
 
-        ui.onNodeWithText("去高德打车").assertDoesNotExist()
-        ui.onNodeWithText("详情与步骤").performScrollTo().performClick()
+        ui.onNodeWithText("直接打车 · 行程步骤").assertExists()
         ui.onNodeWithText("去高德打车").performScrollTo().assertIsDisplayed()
+        val previousFare =
+            direct
+                .fetchSemanticsNode()
+                .config[androidx.compose.ui.semantics.SemanticsProperties.ContentDescription]
+                .single()
+        val choices =
+            ui.onAllNodes(
+                    (hasText("里程较短 ·", substring = true) or hasText("备选道路", substring = true)) and
+                        hasClickAction()
+                )
+                .fetchSemanticsNodes()
+                .map {
+                    it.config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text
+                }
+        val choice =
+            choices.first { it.substringAfter(" · ") != previousFare.substringAfterLast(" · ") }
+        val alternative = ui.onNode(hasText(choice) and hasClickAction())
+        alternative.performScrollTo().performClick()
+        alternative.assertIsSelected()
+        routeMap.assert(directMap)
+        ui.onNodeWithText("打车道路 · ${choice.substringBefore(" · ")}").assertExists()
+        val currentFare =
+            direct
+                .fetchSemanticsNode()
+                .config[androidx.compose.ui.semantics.SemanticsProperties.ContentDescription]
+                .single()
+        assertNotEquals(
+            previousFare.substringAfterLast(" · "),
+            currentFare.substringAfterLast(" · "),
+        )
+        assertTrue(currentFare.endsWith(choice.substringAfter(" · ")))
         capture("steps")
-        pressBack()
-        ui.onNodeWithText("去高德打车").assertDoesNotExist()
-        pager.assertExists()
         ui.onNodeWithText("全部方案").performScrollTo().performClick()
         pager.assertDoesNotExist()
         direct.performScrollTo().performClick()

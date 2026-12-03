@@ -229,6 +229,7 @@ internal fun RouteMap(
     onReportMissing: (GeoPoint) -> Unit = {},
     reportPoint: GeoPoint? = null,
     taxiPreview: MixedOptionKey? = null,
+    taxiRoad: DriveEstimate? = null,
     previewLegs: List<VisualLeg>? = null,
     routeFocused: Boolean = false,
     mapResizing: Boolean = false,
@@ -237,7 +238,8 @@ internal fun RouteMap(
     val hasBothEndpoints = origin != null && destination != null
     var showStationsOverride by remember { mutableStateOf<Boolean?>(null) }
     val showAllStations = shouldShowAllStations(hasBothEndpoints, picking, showStationsOverride)
-    val routeSelection = (taxiPreview ?: route)?.let { it to routeFocused }
+    val routeSelection =
+        (taxiPreview?.let { it to taxiRoad?.points } ?: route)?.let { it to routeFocused }
     val hasRoute = routeSelection != null
     val overviewLegs = remember(previewLegs, route) { previewLegs ?: route?.visualLegs().orEmpty() }
     val routeBounds =
@@ -821,7 +823,7 @@ internal fun RouteMap(
                             val displayPath =
                                 if (camera.widthMetres >= 18_000) line.regionalPath else line.path
                             val walking = leg.mode == RouteMode.Walk
-                            val estimated = leg.journeyLeg?.path?.straightLine == true
+                            val estimated = leg.schematic || leg.journeyLeg?.path?.straightLine == true
                             val baseColor = leg.mode.color(dark)
                             val dimmedColor = routeLegStrokeColor(baseColor, focused = false, dark = dark)
                             val strokeColor = lerp(dimmedColor, baseColor, activeFactor)
@@ -1045,10 +1047,11 @@ internal fun RouteMap(
                     color = MaterialTheme.colorScheme.surface.copy(alpha = .92f),
                 ) {
                     Text(
-                        "打车段示意",
+                        if (taxiRoad == null) "打车段示意" else "打车道路 · ${taxiRoad.title}",
                         Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         color = RouteMode.Taxi.color(dark),
                         style = MaterialTheme.typography.labelSmall,
+                        maxLines = 2,
                     )
                 }
             }

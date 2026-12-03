@@ -277,7 +277,6 @@ class AmapHandoffTest {
                     .fetchSemanticsNodes().isNotEmpty()
             }
             ui.onNodeWithContentDescription("纯步骑 ·", substring = true).performScrollTo().performClick()
-            ui.onNodeWithText("详情与步骤").performScrollTo().performClick()
             ui.waitUntil(180_000) {
                 ui.onAllNodesWithText("打开高德骑行").fetchSemanticsNodes().isNotEmpty()
             }

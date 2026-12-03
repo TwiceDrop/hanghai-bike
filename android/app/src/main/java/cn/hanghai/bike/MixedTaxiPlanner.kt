@@ -15,11 +15,6 @@ internal fun offerTaxi(base: Journey?, gap: Double, policy: TaxiPolicy): Boolean
         longest.roundToInt() > policy.shortMetres
 }
 
-internal fun directTaxi(start: Place, end: Place, now: ZonedDateTime): MixedOption {
-    val segment = TaxiSegment(start, end)
-    return MixedOption(TaxiTemplate.Direct, null, segment, TaxiTariff().quote(segment, now))
-}
-
 /**
  * A bounded shortlist, always built from the same catalog and JourneyPlanner as the zero-fare plan.
  */
@@ -28,6 +23,7 @@ internal class MixedTaxiPlanner(
     private val rental: (Place, Place, RentalTiming, Set<String>) -> Journey,
     private val streetPoints: (GeoPoint) -> List<GeoPoint>,
     private val walk: (GeoPoint, GeoPoint) -> RidePath?,
+    private val drive: (GeoPoint, GeoPoint) -> List<DriveEstimate>,
     private val tariff: TaxiTariff = TaxiTariff(),
 ) {
     fun options(
@@ -41,7 +37,10 @@ internal class MixedTaxiPlanner(
     ): List<MixedOption> {
         val gap = start.point.distanceTo(end.point)
         if (!offerTaxi(base, gap, policy)) return emptyList()
-        val options = mutableListOf(directTaxi(start, end, now))
+        fun routes(segment: TaxiSegment) =
+            drive(segment.pickup.point, segment.dropoff.point).map { tariff.road(it, now) }
+        val direct = TaxiSegment(start, end)
+        val options = mutableListOf(MixedOption(TaxiTemplate.Direct, null, direct, routes(direct)))
         for (first in listOf(true, false)) {
             val anchor = if (first) start else end
             val other = if (first) end else start
@@ -107,7 +106,7 @@ internal class MixedTaxiPlanner(
                             if (first) TaxiTemplate.RideFirst else TaxiTemplate.RideLast,
                             trip,
                             taxi,
-                            tariff.quote(taxi, now),
+                            routes(taxi),
                             connection,
                         )
                     break
@@ -129,56 +128,4 @@ internal class MixedTaxiPlanner(
         // A disconnected or unmapped approach is not an actionable bike/taxi interchange.
         return null
     }
-}
-
-/**
- * Project onto mapped secondary/tertiary streets (kind 9), never motorway geometry. These are
- * candidate meeting points. Legal curb access still needs on-site confirmation.
- */
-internal fun CityMap.taxiStreetPoints(p: GeoPoint): List<GeoPoint> {
-    val lon = 320 / METRES_PER_LON
-    val lat = 320 / METRES_PER_LAT
-    val nearest = mutableListOf<GeoPoint>()
-    geometry(GeoBounds(p.lon - lon, p.lat - lat, p.lon + lon, p.lat + lat), 1, exact = true) {
-        kind,
-        data ->
-        if (kind != 9) return@geometry
-        var pos = 0
-        fun unsigned(): Int {
-            var result = 0
-            var shift = 0
-            do {
-                val byte = data[pos++].toInt() and 255
-                result = result or ((byte and 127) shl shift)
-                if (byte < 128) return result
-                shift += 7
-            } while (shift < 32)
-            error("无效道路几何数据")
-        }
-        fun delta(): Int = unsigned().let { (it ushr 1) xor -(it and 1) }
-        while (pos < data.size) {
-            var x = 0
-            var y = 0
-            repeat(unsigned()) { index ->
-                val dx = delta()
-                val dy = delta()
-                if (index > 0) {
-                    val east = dx * METRES_PER_LON / 1e6
-                    val north = dy * METRES_PER_LAT / 1e6
-                    val length2 = east * east + north * north
-                    if (length2 > 0) {
-                        val f =
-                            (((p.lon - x / 1e6) * METRES_PER_LON * east +
-                                    (p.lat - y / 1e6) * METRES_PER_LAT * north) / length2)
-                                .coerceIn(0.0, 1.0)
-                        val q = GeoPoint((x + dx * f) / 1e6, (y + dy * f) / 1e6)
-                        if (p.distanceTo(q) <= 320) nearest += q
-                    }
-                }
-                x += dx
-                y += dy
-            }
-        }
-    }
-    return nearest.distinct().sortedBy(p::distanceTo).take(5)
 }
