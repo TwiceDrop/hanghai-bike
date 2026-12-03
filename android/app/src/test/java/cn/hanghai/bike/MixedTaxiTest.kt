@@ -46,10 +46,65 @@ class MixedTaxiTest {
                 ::journey,
                 { p -> listOf(p.copy(lat = p.lat + .00025)) },
                 { x, y -> if (connected) RidePath(listOf(x, y), x.distanceTo(y)) else null },
+                ::testRoads,
             )
         val bike = if (baseline) journey(a, b, timing, avoided) else null
         return listOfNotNull(bike?.let { MixedOption(TaxiTemplate.Baseline, it) }) +
             planner.options(a, b, bike, timing, avoided, policy, now)
+    }
+
+    private fun testRoads(a: GeoPoint, b: GeoPoint): List<DriveEstimate> {
+        val corner = GeoPoint((a.lon + b.lon) * .5, a.lat + .004)
+        val points = listOf(a, corner, b)
+        return listOf(
+            DriveEstimate(
+                points.zipWithNext().sumOf { (start, end) -> start.distanceTo(end) }.toInt(),
+                420,
+                null,
+                points,
+                "最快",
+                offline = true,
+            )
+        )
+    }
+
+    private fun MixedOption.withPrice(price: PriceRange, seconds: Int): MixedOption {
+        val route = requireNotNull(road)
+        return copy(
+            roads =
+                listOf(route.copy(quote = route.quote.copy(price = price, driveSeconds = seconds)))
+        )
+    }
+
+    @Test
+    fun selectingAnAlternativeChangesDistancePriceAndMapTogether() {
+        val base = candidates(4000).first { it.template == TaxiTemplate.Direct }
+        val initial = requireNotNull(base.road)
+        val estimate =
+            initial.drive.copy(
+                metres = 8000,
+                seconds = 650,
+                points =
+                    initial.drive.points.mapIndexed { i, p ->
+                        if (i == 1) p.copy(lat = p.lat + .015) else p
+                    },
+                title = "备选道路 2",
+            )
+        val withAlternatives = base.copy(roads = listOf(initial, TaxiTariff().road(estimate, now)))
+        val selected = withAlternatives.copy(roadIndex = 1)
+        assertEquals(withAlternatives.visualKey(), selected.visualKey())
+        assertEquals(8000, selected.quote!!.metres)
+        assertTrue(selected.price.midpoint > base.price.midpoint)
+        assertTrue(selected.minutes > base.minutes)
+        assertEquals(estimate.points, selected.visualLegs().single().points)
+        val disconnected = base.copy(roads = emptyList())
+        assertTrue(disconnected.visualLegs().single().schematic)
+        assertNull(disconnected.quote)
+        assertTrue(
+            rankedMixed(listOf(disconnected, selected), TaxiOrder.Money, true).all {
+                it !== disconnected
+            }
+        )
     }
 
     @Test
@@ -115,7 +170,7 @@ class MixedTaxiTest {
         )
         val zero = station(0).asPlace()
         assertTrue(
-            MixedTaxiPlanner(emptyList(), ::journey, { emptyList() }, { _, _ -> null })
+            MixedTaxiPlanner(emptyList(), ::journey, { emptyList() }, { _, _ -> null }, ::testRoads)
                 .options(zero, zero, null, RentalTiming(), emptySet(), TaxiPolicy(), now)
                 .isEmpty()
         )
@@ -169,16 +224,11 @@ class MixedTaxiTest {
         val options = candidates(9000)
         val bike = options.first()
         val taxi = options.first { it.template == TaxiTemplate.Direct }
-        val pricy =
-            taxi.copy(quote = taxi.quote!!.copy(price = PriceRange(7000, 8000), driveSeconds = 120))
+        val pricy = taxi.withPrice(PriceRange(7000, 8000), 120)
         val balanced =
             options
                 .first { it.template == TaxiTemplate.RideFirst }
-                .let {
-                    it.copy(
-                        quote = it.quote!!.copy(price = PriceRange(400, 600), driveSeconds = 180)
-                    )
-                }
+                .let { it.withPrice(PriceRange(400, 600), 180) }
         val values = listOf(pricy, bike, balanced)
         assertEquals(bike, rankedMixed(values, TaxiOrder.Money, false).first())
         assertEquals(pricy, rankedMixed(values, TaxiOrder.Time, false).first())
@@ -205,13 +255,16 @@ class MixedTaxiTest {
         assertTrue(
             tariff.price(3000, 600, now.withHour(23)) > tariff.price(3000, 600, now.withHour(8))
         )
-        val segment = TaxiSegment(station(0).asPlace(), station(3000).asPlace())
-        val roadOnly = tariff.quote(segment, now, DriveEstimate(7500, 1200, null))
+        val driving = DriveEstimate(7500, 1200, null, listOf(point(0), point(3000)), "驾车")
+        val roadOnly = tariff.road(driving, now).quote
         assertEquals(7500, roadOnly.metres)
         assertEquals(FareBasis.Driving, roadOnly.basis)
-        val platform = tariff.quote(segment, now, DriveEstimate(7500, 1200, 2345))
+        val platform = tariff.road(driving.copy(taxiCents = 2345), now).quote
         assertEquals(FareBasis.Platform, platform.basis)
         assertTrue(2345 in platform.price.low..platform.price.high)
+        val longer = tariff.road(driving.copy(metres = 11000, offline = true), now).quote
+        assertTrue(longer.price.midpoint > roadOnly.price.midpoint)
+        assertEquals(FareBasis.Local, longer.basis)
     }
 
     @Test
@@ -233,12 +286,20 @@ class MixedTaxiTest {
         val client =
             TaxiEstimates(
                 "test",
-                { _, _ ->
+                { segment, _ ->
                     peak.accumulateAndGet(inflight.incrementAndGet(), ::maxOf)
                     Thread.sleep(15)
                     count.incrementAndGet()
                     inflight.decrementAndGet()
-                    DriveEstimate(4900, 600, 1800)
+                    listOf(
+                        DriveEstimate(
+                            4900,
+                            600,
+                            1800,
+                            listOf(segment.pickup.point, segment.dropoff.point),
+                            "高德方案 1",
+                        )
+                    )
                 },
                 { ms },
             )

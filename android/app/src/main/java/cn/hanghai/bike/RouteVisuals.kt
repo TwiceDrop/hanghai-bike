@@ -28,6 +28,7 @@ internal data class VisualLeg(
     val points: List<GeoPoint>,
     val minutes: Double,
     val journeyLeg: JourneyLeg? = null,
+    val schematic: Boolean = false,
 )
 
 internal fun Journey.visualLegs(): List<VisualLeg> {
@@ -55,8 +56,9 @@ internal fun MixedOption.visualLegs(): List<VisualLeg> {
             RouteMode.Taxi,
             segment.pickup,
             segment.dropoff,
-            listOf(segment.pickup.point, segment.dropoff.point),
-            requireNotNull(quote).driveSeconds / 60.0 + 5,
+            road?.drive?.points ?: listOf(segment.pickup.point, segment.dropoff.point),
+            quote?.let { it.driveSeconds / 60.0 + 5 } ?: 0.0,
+            schematic = unconnectedTaxi,
         )
     val access =
         connection?.let {

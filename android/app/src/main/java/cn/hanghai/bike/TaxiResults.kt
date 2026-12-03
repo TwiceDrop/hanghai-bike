@@ -2,7 +2,6 @@ package cn.hanghai.bike
 
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -15,6 +14,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -25,6 +26,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,6 +36,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -43,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun TaxiResultList(
@@ -60,7 +65,7 @@ internal fun TaxiResultList(
     focus: RouteFocus?,
     onSelect: (MixedOption) -> Unit,
     onPage: (MixedOption) -> Unit,
-    onDetails: () -> Unit,
+    onRoad: (MixedOption, TaxiRoad) -> Unit,
     onOverview: () -> Unit,
     navigate: (JourneyLeg) -> Unit,
     journeyDetails: @Composable () -> Unit,
@@ -76,7 +81,7 @@ internal fun TaxiResultList(
                 longest,
                 selected,
                 badge =
-                    if (option == options.firstOrNull())
+                    if (option == options.firstOrNull() && !option.unconnectedTaxi)
                         when (order) {
                             TaxiOrder.Balanced -> "省力推荐"
                             TaxiOrder.Money -> "最省钱"
@@ -84,9 +89,9 @@ internal fun TaxiResultList(
                         }
                     else null,
                 close =
-                    option.taxi != null &&
+                    option.quote != null &&
                         options.any {
-                            it !== option && it.taxi != null && option.price.closeTo(it.price)
+                            it !== option && it.quote != null && option.price.closeTo(it.price)
                         },
                 onClick = click,
             )
@@ -140,25 +145,36 @@ internal fun TaxiResultList(
                         focusOrder(state.order, byKey.keys.toList()).mapNotNull(byKey::get)
                     }
                 if (ordered.isNotEmpty()) {
-                    RouteFocusPager(ordered, state, onPage, onDetails, onOverview, renderCard)
+                    val steps = remember { BringIntoViewRequester() }
+                    val scope = rememberCoroutineScope()
+                    RouteFocusPager(
+                        ordered,
+                        state,
+                        onPage,
+                        { scope.launch { steps.bringIntoView() } },
+                        onOverview,
+                        renderCard,
+                    )
                     val active = ordered.firstOrNull { it.visualKey() == state.selected }
-                    AnimatedVisibility(visible = state.details && active != null) {
-                        if (active?.taxi != null) {
-                            key(state.selected) {
+                    AnimatedContent(
+                        targetState = active,
+                        contentKey = { it?.visualKey() },
+                        transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(130)) },
+                        modifier =
+                            Modifier.bringIntoViewRequester(steps).testTag("focused-route-steps"),
+                        label = "focusedRouteSteps",
+                    ) { option ->
+                        when {
+                            option?.taxi != null ->
                                 MixedRouteTimeline(
-                                    active,
-                                    remember(active) { active.visualLegs() },
+                                    option,
+                                    remember(option) { option.visualLegs() },
                                     refresh,
                                     canRefresh,
-                                    onDetails,
+                                    { onRoad(option, it) },
                                     navigate,
                                 )
-                            }
-                        } else {
-                            Column {
-                                TextButton(onClick = onDetails) { Text("收起详情") }
-                                journeyDetails()
-                            }
+                            option != null -> journeyDetails()
                         }
                     }
                 }
@@ -222,7 +238,8 @@ private fun ResultCard(
     val colors = MaterialTheme.colorScheme
     val dark = isSystemInDarkTheme()
     val price = option.price
-    val priceText = fareLabel(price)
+    val priceText = if (option.unconnectedTaxi) "暂无估价" else fareLabel(price)
+    val durationText = if (option.unconnectedTaxi) "耗时待估" else "${option.minutes} 分钟"
     val kind =
         when {
             option.taxi != null -> option.template.title
@@ -234,7 +251,7 @@ private fun ResultCard(
         onClick = onClick,
         modifier =
             Modifier.fillMaxWidth().semantics {
-                contentDescription = "$kind · ${option.minutes} 分钟 · $priceText"
+                contentDescription = "$kind · $durationText · $priceText"
             },
         shape = RoundedCornerShape(16.dp),
         color = if (selected) colors.secondaryContainer else colors.surface,
@@ -253,7 +270,7 @@ private fun ResultCard(
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        "${option.minutes} 分钟",
+                        durationText,
                         style = tabularStyle(MaterialTheme.typography.titleLarge),
                         fontWeight = FontWeight.Bold,
                     )
@@ -276,7 +293,7 @@ private fun ResultCard(
                         )
                 }
             }
-            RouteTimeBar(legs, option.minutes, longest, dark)
+            RouteTimeBar(legs, if (option.unconnectedTaxi) 0 else option.minutes, longest, dark)
             val distances = buildList {
                 if (option.rideMetres > 0) add("骑 ${compactKm(option.rideMetres)}")
                 option.quote?.let { add("车 ${compactKm(it.metres.toDouble())}") }
@@ -291,27 +308,32 @@ private fun ResultCard(
                 )
                 val diff =
                     baseline
-                        ?.takeIf { option.visualKey() != it.visualKey() }
+                        ?.takeIf { option.visualKey() != it.visualKey() && !option.unconnectedTaxi }
                         ?.let(option::relativeTo)
                 if (diff != null)
-                    FlowRow(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        fareDeltaLabel(diff.cents)?.let { ResultDelta(it, diff.cents < 0, dark) }
-                        if (diff.minutesSaved != 0)
-                            ResultDelta(
-                                "${if (diff.minutesSaved > 0) "省" else "多用"}${abs(diff.minutesSaved)}分",
-                                diff.minutesSaved > 0,
-                                dark,
-                            )
-                        if (abs(diff.metresSaved) >= 50)
-                            ResultDelta(
-                                "${if (diff.metresSaved > 0) "少骑" else "多骑"}${compactKm(abs(diff.metresSaved))}",
-                                diff.metresSaved > 0,
-                                dark,
-                            )
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val cramped = maxWidth < 250.dp * LocalDensity.current.fontScale
+                        Row(
+                            if (cramped) Modifier.horizontalScroll(rememberScrollState())
+                            else Modifier,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            fareDeltaLabel(diff.cents)?.let {
+                                ResultDelta(it, diff.cents < 0, dark)
+                            }
+                            if (diff.minutesSaved != 0)
+                                ResultDelta(
+                                    "${if (diff.minutesSaved > 0) "省" else "多用"}${abs(diff.minutesSaved)}分",
+                                    diff.minutesSaved > 0,
+                                    dark,
+                                )
+                            if (abs(diff.metresSaved) >= 50)
+                                ResultDelta(
+                                    "${if (diff.metresSaved > 0) "少骑" else "多骑"}${compactKm(abs(diff.metresSaved))}",
+                                    diff.metresSaved > 0,
+                                    dark,
+                                )
+                        }
                     }
             }
         }
@@ -332,6 +354,7 @@ private fun ResultPill(label: String, ink: Color, fill: Color) {
             .padding(horizontal = 6.dp, vertical = 3.dp),
         color = ink,
         style = tabularStyle(MaterialTheme.typography.labelSmall),
+        softWrap = false,
     )
 }
 
@@ -346,7 +369,7 @@ internal fun RouteTimeBar(legs: List<VisualLeg>, minutes: Int, longest: Int, dar
         }
     ) {
         drawRect(track)
-        val width = size.width * routeBarLength(minutes, longest)
+        val width = if (minutes > 0) size.width * routeBarLength(minutes, longest) else 0f
         var x = 0f
         for (segment in segments) {
             val span = width * segment.fraction
@@ -395,13 +418,13 @@ private fun MixedRouteTimeline(
     legs: List<VisualLeg>,
     refresh: () -> Unit,
     canRefresh: Boolean,
-    close: () -> Unit,
+    changeRoad: (TaxiRoad) -> Unit,
     navigate: (JourneyLeg) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val dark = isSystemInDarkTheme()
     val context = LocalContext.current
-    val quote = requireNotNull(option.quote)
+    val quote = option.quote
     val taxi = requireNotNull(option.taxi)
     val last = legs.last()
     Surface(
@@ -410,14 +433,7 @@ private fun MixedRouteTimeline(
         color = colors.surfaceContainerLow,
     ) {
         Column(Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    option.template.title,
-                    Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                TextButton(onClick = close) { Text("收起详情") }
-            }
+            Text("${option.template.title} · 行程步骤", style = MaterialTheme.typography.titleMedium)
             legs.forEachIndexed { index, leg ->
                 val journeyLeg = leg.journeyLeg
                 val startRole =
@@ -449,20 +465,40 @@ private fun MixedRouteTimeline(
                         "$startRole · ${leg.from.name}",
                         style = MaterialTheme.typography.titleSmall,
                     )
-                    val distance = journeyLeg?.path?.metres ?: quote.metres.toDouble()
-                    Text(
-                        "${leg.mode.label} · ${ceil(leg.minutes).toInt()} 分钟 · ${formatDistance(distance)}",
-                        style = tabularStyle(MaterialTheme.typography.labelMedium),
-                        color = colors.onSurfaceVariant,
-                    )
+                    val distance = journeyLeg?.path?.metres ?: quote?.metres?.toDouble()
+                    if (distance != null)
+                        Text(
+                            "${leg.mode.label} · ${ceil(leg.minutes).toInt()} 分钟 · ${formatDistance(distance)}",
+                            style = tabularStyle(MaterialTheme.typography.labelMedium),
+                            color = colors.onSurfaceVariant,
+                        )
                     if (index < legs.lastIndex)
                         Text(
                             "$endRole · ${leg.to.name}",
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     if (leg.mode == RouteMode.Taxi) {
+                        if (option.roads.size > 1) {
+                            Row(
+                                Modifier.horizontalScroll(rememberScrollState()).selectableGroup(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                for (road in option.roads) {
+                                    FilterChip(
+                                        selected = road === option.road,
+                                        onClick = { changeRoad(road) },
+                                        label = {
+                                            Text(
+                                                "${road.drive.title} · ${fareLabel(road.quote.price)}",
+                                                softWrap = false,
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                        }
                         Text(
-                            quote.basis.label,
+                            quote?.basis?.label ?: "起终点无法接入同一条可行驶路线。虚线仅示意，不提供估价。",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
                         )
@@ -472,11 +508,12 @@ private fun MixedRouteTimeline(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
                             )
-                        Text(
-                            "含约 5 分钟候车。地图橙线为示意，上下车点和订单价请在高德确认。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                        )
+                        if (quote != null)
+                            Text(
+                                "含约 5 分钟候车。上下车点和订单价请在高德确认。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Button(
                                 onClick = {

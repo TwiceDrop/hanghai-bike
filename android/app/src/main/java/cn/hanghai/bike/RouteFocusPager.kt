@@ -22,11 +22,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
-internal data class RouteFocus(
-    val selected: MixedOptionKey,
-    val order: List<MixedOptionKey>,
-    val details: Boolean = false,
-)
+internal data class RouteFocus(val selected: MixedOptionKey, val order: List<MixedOptionKey>)
 
 internal fun routeOptions(
     plans: Collection<Journey>,
@@ -48,7 +44,7 @@ internal fun RouteFocusPager(
     options: List<MixedOption>,
     focus: RouteFocus,
     onPage: (MixedOption) -> Unit,
-    onDetails: () -> Unit,
+    onSteps: () -> Unit,
     onOverview: () -> Unit,
     card: @Composable (MixedOption, Boolean, () -> Unit) -> Unit,
 ) {
@@ -103,7 +99,7 @@ internal fun RouteFocusPager(
     ) {
         TextButton(onClick = onOverview) { Text("全部方案") }
         Spacer(Modifier.weight(1f))
-        TextButton(onClick = onDetails) { Text(if (focus.details) "收起步骤" else "详情与步骤") }
+        TextButton(onClick = onSteps) { Text("详情与步骤") }
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         HorizontalPager(
@@ -117,7 +113,7 @@ internal fun RouteFocusPager(
             val option = pages.getOrNull(page)?.second ?: return@HorizontalPager
             val selected = option.visualKey() == focus.selected
             card(option, selected) {
-                if (selected) onDetails() else scope.launch { pager.animateScrollToPage(page) }
+                if (selected) onSteps() else scope.launch { pager.animateScrollToPage(page) }
             }
         }
     }

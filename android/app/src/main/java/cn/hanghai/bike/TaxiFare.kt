@@ -29,7 +29,16 @@ internal enum class TaxiTemplate(val title: String) {
 
 internal data class TaxiSegment(val pickup: Place, val dropoff: Place)
 
-internal data class DriveEstimate(val metres: Int, val seconds: Int, val taxiCents: Int?)
+internal data class DriveEstimate(
+    val metres: Int,
+    val seconds: Int,
+    val taxiCents: Int?,
+    val points: List<GeoPoint>,
+    val title: String,
+    val offline: Boolean = false,
+)
+
+internal data class TaxiRoad(val drive: DriveEstimate, val quote: TaxiQuote)
 
 internal data class PriceRange(val low: Int, val high: Int) {
     init {
@@ -46,7 +55,7 @@ internal data class PriceRange(val low: Int, val high: Int) {
 }
 
 internal enum class FareBasis(val label: String) {
-    Local("离线参考区间 · 直线距离估算驾车绕行"),
+    Local("离线按本地路网估算 · 杭州费率参考区间"),
     Driving("本地费率参考区间 · 高德驾车里程与耗时"),
     Platform("高德参考估值的 90%–115% · 非订单报价"),
 }
@@ -86,28 +95,25 @@ internal data class TaxiTariff(
             .roundToInt()
     }
 
-    fun quote(segment: TaxiSegment, now: ZonedDateTime, driving: DriveEstimate? = null): TaxiQuote {
-        val gap = segment.pickup.point.distanceTo(segment.dropoff.point)
-        val near = driving?.metres ?: (gap * 1.18).roundToInt()
-        val far = driving?.metres ?: (gap * 1.55).roundToInt()
-        val fastSeconds = driving?.seconds ?: ceil(near / 8.3).toInt()
-        val slowSeconds = driving?.seconds ?: ceil(far / 5.0).toInt()
-        val cost = driving?.taxiCents
+    fun road(drive: DriveEstimate, now: ZonedDateTime): TaxiRoad {
+        val cost = drive.taxiCents
         val basis =
             when {
                 cost != null -> FareBasis.Platform
-                driving != null -> FareBasis.Driving
-                else -> FareBasis.Local
+                drive.offline -> FareBasis.Local
+                else -> FareBasis.Driving
             }
-        val low = cost ?: price(near, fastSeconds, now)
-        val high = cost ?: price(far, slowSeconds, now)
-        // AMap returns one indicative taxi_cost; the range around it is our allowance for
-        // variability.
-        return TaxiQuote(
-            PriceRange((low * .90).roundToInt(), (high * 1.15).roundToInt()),
-            (near + far) / 2,
-            (fastSeconds + slowSeconds) / 2,
-            basis,
+        val price = cost ?: price(drive.metres, drive.seconds, now)
+        // Every alternative uses its own road distance and time. The range represents
+        // fare uncertainty rather than an invented mileage range.
+        return TaxiRoad(
+            drive,
+            TaxiQuote(
+                PriceRange((price * .90).roundToInt(), (price * 1.15).roundToInt()),
+                drive.metres,
+                drive.seconds,
+                basis,
+            ),
         )
     }
 }
@@ -116,20 +122,24 @@ internal data class MixedOption(
     val template: TaxiTemplate,
     val journey: Journey?,
     val taxi: TaxiSegment? = null,
-    val quote: TaxiQuote? = null,
+    val roads: List<TaxiRoad> = emptyList(),
     val connection: JourneyLeg? = null,
+    val roadIndex: Int = 0,
 ) {
     init {
-        require(
-            (template == TaxiTemplate.Baseline) == (taxi == null) &&
-                (taxi == null) == (quote == null)
-        )
+        require((template == TaxiTemplate.Baseline) == (taxi == null))
+        require(taxi != null || roads.isEmpty())
+        require(roadIndex in 0..roads.lastIndex.coerceAtLeast(0))
         require(template != TaxiTemplate.Baseline || journey != null)
         require(
             template !in listOf(TaxiTemplate.RideFirst, TaxiTemplate.RideLast) ||
                 (journey != null && connection != null)
         )
     }
+
+    val road = roads.getOrNull(roadIndex)
+    val quote = road?.quote
+    val unconnectedTaxi = taxi != null && road == null
 
     val rideMetres =
         journey
@@ -165,7 +175,9 @@ internal fun rankedMixed(
     order: TaxiOrder,
     verifiedOnly: Boolean,
 ): List<MixedOption> {
-    val eligible = if (verifiedOnly) options.filterNot { it.estimatedAccess } else options
+    val eligible =
+        if (verifiedOnly) options.filterNot { it.estimatedAccess || it.unconnectedTaxi }
+        else options
     val comparator =
         when (order) {
             TaxiOrder.Money -> compareBy<MixedOption> { it.price.midpoint }.thenBy { it.minutes }
@@ -178,7 +190,10 @@ internal fun rankedMixed(
                 }
         }
     return eligible.sortedWith(
-        comparator.thenBy { it.estimatedAccess }.thenBy { it.template.ordinal }
+        compareBy<MixedOption> { it.unconnectedTaxi }
+            .then(comparator)
+            .thenBy { it.estimatedAccess }
+            .thenBy { it.template.ordinal }
     )
 }
 
