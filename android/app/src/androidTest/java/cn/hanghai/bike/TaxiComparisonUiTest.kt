@@ -194,37 +194,30 @@ class TaxiComparisonUiTest {
 
         ui.onNodeWithText("直接打车 · 行程步骤").assertExists()
         ui.onNodeWithText("去高德打车").performScrollTo().assertIsDisplayed()
-        val previousFare =
+        fun displayedFare(): String =
             direct
                 .fetchSemanticsNode()
                 .config[androidx.compose.ui.semantics.SemanticsProperties.ContentDescription]
-                .single()
+                .single { it.startsWith("直接打车 · ") }
+                .substringAfterLast(" · ")
+        val previousFare = displayedFare()
         val choices =
             ui.onAllNodes(
                     (hasText("里程较短 ·", substring = true) or hasText("备选道路", substring = true)) and
                         hasClickAction()
                 )
                 .fetchSemanticsNodes()
-                .map {
-                    it.config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text
-                }
-        val choice =
-            choices.first { it.substringAfter(" · ") != previousFare.substringAfterLast(" · ") }
+                .flatMap { it.config[androidx.compose.ui.semantics.SemanticsProperties.Text] }
+                .map { it.text }
+        val choice = choices.first { it.substringAfter(" · ") != previousFare }
         val alternative = ui.onNode(hasText(choice) and hasClickAction())
         alternative.performScrollTo().performClick()
         alternative.assertIsSelected()
         routeMap.assert(directMap)
         ui.onNodeWithText("打车道路 · ${choice.substringBefore(" · ")}").assertExists()
-        val currentFare =
-            direct
-                .fetchSemanticsNode()
-                .config[androidx.compose.ui.semantics.SemanticsProperties.ContentDescription]
-                .single()
-        assertNotEquals(
-            previousFare.substringAfterLast(" · "),
-            currentFare.substringAfterLast(" · "),
-        )
-        assertTrue(currentFare.endsWith(choice.substringAfter(" · ")))
+        val currentFare = displayedFare()
+        assertNotEquals(previousFare, currentFare)
+        assertEquals(choice.substringAfter(" · "), currentFare)
         capture("steps")
         ui.onNodeWithText("全部方案").performScrollTo().performClick()
         pager.assertDoesNotExist()
